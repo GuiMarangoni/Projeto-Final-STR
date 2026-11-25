@@ -1,10 +1,14 @@
 # PROJECT_STATUS — str-miros-stm32
 
-_Última atualização: 25/11/2026 (Fase 4 implementada e validada no Renode; ainda não commitada)_
+_Última atualização: 25/11/2026 (Fase 5 implementada e validada no Renode; ainda não commitada)_
 
 ## Estado atual
 - **Fase 1** commitada (`1e9dfdd`): o TCB virou classe, há `yield()`, um semáforo com fila FIFO e um PendSV `extern "C"`/`naked` com suporte a FPU (threads na PSP), com o kernel dividido em núcleo, *port* e BSP.
-- **Fase 4** implementada: base de tempo por software (fila de temporizadores sobre o tick global), escalonador **EDF** (ou RM, por opção) com precedência sobre as threads comuns, `rtos::PeriodicTask` (*run-to-completion*, ativação absoluta, estatísticas de deadline), `rtos::SoftTimer` e tempo de CPU por thread.
+- **Fase 5** implementada: `rtos::Mutex` com Protocolo de Herança de Prioridade, que no EDF é herança de deadline, transitivo e com fila ordenada por urgência.
+  - Na demo das 3 tarefas, sem protocolo (semáforo binário), H fica bloqueada por **200 ms** e perde o deadline em todo período (inversão ilimitada).
+  - Com PIP, o bloqueio cai para **50 ms** (o resto da seção crítica de L) e nenhum deadline é perdido.
+  - O trace mostra a herança e a restauração pareadas.
+- **Fase 4** commitada (`b72c997`): base de tempo por software (fila de temporizadores sobre o tick global), escalonador **EDF** (ou RM, por opção) com precedência sobre as threads comuns, `rtos::PeriodicTask` (*run-to-completion*, ativação absoluta, estatísticas de deadline), `rtos::SoftTimer` e tempo de CPU por thread.
   - Com U = 96,25%, o EDF não perde nenhum deadline e mede a utilização exata de cada tarefa.
   - O RM perde deadlines em τ2 com resposta máxima de 85,1 ms, exatamente o valor da análise teórica.
 - **Fase 3** commitada (`f90ff1f`): `rtos::BoundedFifo<T, N>` (buffer circular com 3 semáforos) e a demo com 2 produtores e 2 consumidores, que alterna entre buffer cheio e buffer vazio. Passa no teste automatizado nos modos preemptivo e cooperativo, sem perda, desordem ou corrupção de itens, e com o bloqueio passivo observado nos dois casos.
@@ -26,7 +30,7 @@ Projeto: kernel determinístico em **C++20** para o STM32G474RE, evoluindo o MiR
 | 2 (20%) | Trace SystemView/Trace Compass via memória, ITM ou UART; eventos de troca de contexto, ISRs, semáforos e API; linha do tempo contínua | **Feito** (SystemView via LPUART1), verificado no Renode com host próprio. **Falta** conferir no aplicativo SystemView e na placa |
 | 3 (15%) | Produtor/consumidor em FIFO circular com semáforos (mutex + cheio + vazio), bloqueio passivo | **Feito** (`BoundedFifo`, `app_phase3.cpp`), verificado no Renode, inclusive pelo trace com os semáforos nomeados. Placa não testada |
 | 4 (20%) | Escalonador EDF + tarefa periódica *run-to-completion*, sem alocação dinâmica, base de tempo por software, portátil | **Feito**: EDF (+ RM para comparação), `PeriodicTask`, fila de temporizadores, `SoftTimer`. O núcleo não usa nenhum registrador do STM32 (só `OS_tickIsr` + relógio do *port*); o ELF não tem funções de *heap*. Verificado no Renode |
-| 5 (20%) | PIP (herança de deadline no EDF); trace sem e com protocolo (3 tarefas) | **Falta** |
+| 5 (20%) | PIP (herança de deadline no EDF); trace sem e com protocolo (3 tarefas) | **Feito**: `rtos::Mutex` (PIP) e `app_phase5.cpp`, nas duas condições, verificado no Renode pelas métricas e pelo trace. Herança transitiva e mutexes aninhados estão implementados, mas **não exercitados** por teste |
 | Entrega | Git sem binários, README técnico, slides, declaração de uso de IA generativa | Git: **feito** (local, `main`). README e slides: **faltam** |
 
 ## Decisões de projeto (25/11/2026)
@@ -60,6 +64,8 @@ Projeto: kernel determinístico em **C++20** para o STM32G474RE, evoluindo o MiR
 | `PeriodicTask` (ativação absoluta, deadline, estatísticas) | miros.h/.cpp | Implementada, verificada |
 | Tempo de CPU por thread (`cpuCycles`, `OS_getCycles`) | miros.cpp, miros_port.h | Implementado, verificado (CPU medida = C/T) |
 | Demo de tarefas periódicas (τ1..τ3, U = 96,25%) | Core/App/app_phase4.cpp | Implementada, verificada com EDF e RM |
+| `rtos::Mutex` com PIP (urgência efetiva, fila por urgência, entrega direta, restauração) | miros.h/.cpp | Implementado, verificado no cenário de 3 tarefas. A herança **transitiva** e os mutexes **aninhados** não foram exercitados |
+| Demo de inversão de prioridade (H/M/L), sem e com PIP | Core/App/app_phase5.cpp | Implementada, verificada |
 
 ## Problemas conhecidos
 - **A1 (parcial):** `HAL_Init()` não é chamado: `HAL_GetTick()` fica parado durante a configuração do clock, e os retornos de `HAL_RCC_*Config` são ignorados. Na placa, se o PLL falhar, o tick fica errado sem aviso. No Renode, `HAL_RCC_ClockConfig` retorna erro (latência da flash não emulada), sem efeito na demo.
@@ -94,6 +100,16 @@ Projeto: kernel determinístico em **C++20** para o STM32G474RE, evoluindo o MiR
   - 1530 ISRs do SysTick (100,0/s) e 10 015 trocas de contexto, com ready e bloqueio balanceados (4151/4151).
   - Eventos de API: yield 4258, delay 150, wait 3924, signal 3924.
   - As 7 tarefas aparecem pelo nome, e o módulo "MiROS" é descrito.
+- **Fase 5 — `tests/run-phase5.ps1`** (10 s simulados): sem PIP 11/11 e com PIP 12/12.
+
+  | | Bloqueio máx. de H | H: perdas / resp.máx | M começou com H bloqueada | L herdou na SC |
+  |---|---|---|---|---|
+  | Sem protocolo (semáforo binário) | **200,1 ms** | 10/10 / 207,1 ms | 10 | 0 |
+  | Com PIP (`rtos::Mutex`) | **50,1 ms** | 0/10 / 57,1 ms | 0 | 10 |
+
+  - **Trace da app 5:** com PIP, 14/14 (12 *inherits* e 12 *restores*, nenhum `DEADLINE_MISS`); sem PIP, 13/13 (12 `DEADLINE_MISS` e nenhuma herança).
+  - **Defeito corrigido durante o teste:** o primeiro trace emitia `PIP_restore` falsos, porque a herança era deduzida comparando a urgência efetiva com a base no momento em que o `PeriodicTask` trocava o deadline. Agora existe a *flag* explícita `inheriting_`.
+  - **Regressão completa:** Fases 1 (14/14 e 13/13), 3 (16/16 e 16/16) e 4 (19/19 e 8/8), mais o trace das apps 1, 3 e 4 (11/11, 12/12 e 13/13).
 - **Fase 4 — `tests/run-phase4.ps1`** (10 s simulados): EDF 19/19 e RM 8/8.
 
   | Tarefa (T/C) | EDF: jobs / perdas / resp.máx / CPU | RM: perdas / resp.máx |
@@ -127,11 +143,12 @@ GNU Arm toolchain (MSYS2 ucrt64, GCC 16.1), CMake + Ninja, gdb-multiarch, Renode
 - 25/11/2026: **Fase 1** commitada (`1e9dfdd`).
 - 25/11/2026: **Fase 2** commitada (`5d61cf8`).
 - 25/11/2026: **Fase 3** commitada (`f90ff1f`).
-- 25/11/2026: **Fase 4** (ver CHANGELOG): fila de temporizadores, EDF/RM, `PeriodicTask`, `SoftTimer`, tempo de CPU por thread.
+- 25/11/2026: **Fase 4** commitada (`b72c997`).
+- 25/11/2026: **Fase 5** (ver CHANGELOG): `rtos::Mutex` com PIP, demo de inversão de prioridade, testes.
 
 ## Próximas tarefas recomendadas
-1. Commit da Fase 4 (com autorização).
-2. Instalar o SEGGER SystemView e conferir a linha do tempo ao vivo (recorder IP 127.0.0.1:19111), com as apps 1, 3 e 4. Comparar EDF × RM no trace.
-3. Fase 5: `rtos::Mutex` com PIP (herança de deadline no EDF) + demo de inversão de prioridade (3 tarefas) com e sem protocolo.
-4. README técnico (arquitetura, diagramas de pilha/contexto, temporização, análise do trace) e declaração de uso de IA generativa.
-5. Slides da apresentação.
+1. Commit da Fase 5 (com autorização).
+2. Instalar o SEGGER SystemView e conferir as linhas do tempo ao vivo (recorder IP 127.0.0.1:19111). Capturar as imagens para o README e os slides: app 4 (EDF × RM) e app 5 (sem e com PIP).
+3. Testar a herança transitiva e os mutexes aninhados (cenário com cadeia H → M → L).
+4. README técnico (arquitetura, diagramas de pilha/contexto, herança, temporização, análise do trace) e declaração de uso de IA generativa.
+5. Slides da apresentação; conseguir a placa NUCLEO-G474RE para a validação física e a demonstração.

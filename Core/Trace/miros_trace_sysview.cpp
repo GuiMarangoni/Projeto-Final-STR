@@ -37,7 +37,8 @@ constexpr unsigned CAUSE_SEMAPHORE = 2U;
 SEGGER_SYSVIEW_MODULE apiModule = {
     "M=MiROS, 0 OS_yield, 1 OS_delay ticks=%u, 2 Sem_wait sem=%x, "
     "3 Sem_signal sem=%x, 4 Sem_tryWait sem=%x, 5 Job job=%u, "
-    "6 DEADLINE_MISS late_us=%u",
+    "6 DEADLINE_MISS late_us=%u, 7 Mutex_lock mtx=%x, 8 Mutex_unlock mtx=%x, "
+    "9 PIP_inherit task=%t, 10 PIP_restore task=%t",
     API_COUNT,  /* NumEvents   */
     0U,         /* EventOffset (atribuído pelo SystemView) */
     nullptr,    /* pfSendModuleDesc */
@@ -142,6 +143,9 @@ void apiCall(Api id, uint32_t param) {
     U32 const evt = apiModule.EventOffset + static_cast<U32>(id);
     if (id == Api::Yield) {
         SEGGER_SYSVIEW_RecordVoid(evt);
+    } else if ((id == Api::PipInherit) || (id == Api::PipRestore)) {
+        /* %t no SystemView: o ID da tarefa no formato "encolhido" */
+        SEGGER_SYSVIEW_RecordU32(evt, SEGGER_SYSVIEW_ShrinkId(param));
     } else {
         SEGGER_SYSVIEW_RecordU32(evt, param);
     }

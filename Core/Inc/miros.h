@@ -54,6 +54,7 @@ using ThreadHandler    = void (*)();
 using ThreadHandlerArg = void (*)(void *arg);
 
 class Semaphore;
+class Mutex;
 class Kernel;   /* detalhes internos do kernel (definida em miros.cpp) */
 class Thread;
 class SoftTimer;
@@ -91,10 +92,17 @@ public:
     std::span<uint32_t const> stack() const { return stack_; }
 
     /* Tempo real: período (0 = thread comum, sem deadline) e deadline
-     * absoluto da ativação corrente (em ticks). */
+     * absoluto da ativação corrente (em ticks) — parâmetros BASE. */
     bool     isRealTime() const { return period_ != 0U; }
     uint32_t period() const     { return period_; }
     uint32_t deadline() const   { return deadline_; }
+
+    /* Urgência EFETIVA usada pelo escalonador: igual à base, ou herdada
+     * de um esperador mais urgente de um Mutex que esta thread detém (PIP). */
+    bool     effectiveRealTime() const { return effRt_; }
+    uint32_t effectiveDeadline() const { return effDeadline_; }
+    uint32_t effectivePeriod() const   { return effPeriod_; }
+    bool     isInheriting() const { return inheriting_; }
 
     /* Tempo de CPU consumido pela thread, em ciclos (inclui a fatia atual). */
     uint64_t cpuCycles() const;
@@ -105,15 +113,22 @@ public:
 private:
     friend class Kernel;
     friend class Semaphore;
+    friend class Mutex;
 
     void *sp_ = nullptr;                 /* stack pointer salvo (offset 0!) */
     std::span<uint32_t> stack_{};        /* região de pilha da thread */
-    Thread *nextWaiter_ = nullptr;       /* encadeamento na fila do semáforo */
+    Thread *nextWaiter_ = nullptr;       /* encadeamento na fila de espera */
+    Mutex *heldMutexes_ = nullptr;       /* mutexes detidos (lista) */
+    Mutex *blockedOn_ = nullptr;         /* mutex que esta thread espera */
     char const *name_ = "";
     TimerNode sleepTimer_{};             /* despertar (OS_delay/ativação) */
     uint64_t cpuCycles_ = 0U;            /* tempo de CPU acumulado */
     uint32_t period_ = 0U;               /* > 0: thread de tempo real */
     uint32_t deadline_ = 0U;             /* deadline absoluto (ticks) */
+    uint32_t effPeriod_ = 0U;            /* urgência efetiva (com herança) */
+    uint32_t effDeadline_ = 0U;
+    bool effRt_ = false;
+    bool inheriting_ = false;            /* urgência efetiva veio de um esperador */
     ThreadState state_ = ThreadState::Dormant;
     uint8_t id_ = 0U;                    /* índice na tabela do kernel (0 = idle) */
 };
@@ -149,6 +164,35 @@ private:
     uint32_t const max_;
     Thread *head_ = nullptr;
     Thread *tail_ = nullptr;
+};
+
+/* Mutex com Protocolo de Herança de Prioridade (PIP) — Fase 5.
+ * Com EDF, a "prioridade" é o deadline: enquanto houver esperadores, o
+ * dono herda a urgência efetiva do esperador mais urgente (herança de
+ * deadline; com RM, de período). A herança é transitiva (se o dono também
+ * espera outro mutex, propaga-se pela cadeia) e é desfeita no unlock(),
+ * considerando os mutexes que o dono ainda detém. A fila de espera é
+ * ordenada por urgência efetiva (FIFO entre iguais).
+ * Não recursivo; só pode ser usado por threads (não em ISR); unlock() só
+ * pelo dono. */
+class Mutex {
+public:
+    constexpr Mutex() = default;
+    Mutex(Mutex const &) = delete;
+    Mutex &operator=(Mutex const &) = delete;
+
+    void lock();
+    bool tryLock();
+    void unlock();
+
+    Thread const *owner() const { return owner_; }
+    bool hasWaiters() const { return head_ != nullptr; }
+
+private:
+    friend class Kernel;
+    Thread *owner_ = nullptr;
+    Thread *head_ = nullptr;             /* esperadores, mais urgente primeiro */
+    Mutex *nextHeld_ = nullptr;          /* lista de mutexes do mesmo dono */
 };
 
 /* Temporizador de software (fila de temporizadores do kernel). O callback

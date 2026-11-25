@@ -5,7 +5,8 @@
  * é compilado:
  *   1 = Fase 1 (yield, semáforos, FPU)
  *   3 = Fase 3 (produtor/consumidor com buffer circular)
- *   4 = Fase 4 (tarefas periódicas + EDF/RM)  [padrão]
+ *   4 = Fase 4 (tarefas periódicas + EDF/RM)
+ *   5 = Fase 5 (inversão de prioridade; MIROS_PIP = 1 mutex PIP, 0 semáforo)  [padrão]
  * Cada app_phase<n>.cpp só gera código quando MIROS_APP == n, então o
  * projeto também compila pela CubeIDE (que compila todo o Core/).
  */
@@ -13,7 +14,7 @@
 #define INC_APP_H_
 
 #ifndef MIROS_APP
-#define MIROS_APP 4
+#define MIROS_APP 5
 #endif
 
 namespace app {

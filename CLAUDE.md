@@ -27,6 +27,12 @@ O kernel é dividido em três camadas. Só o *port* e a BSP conhecem o hardware.
     - O deadline absoluto é gravado **antes** de a thread voltar a ficar pronta.
     - Estatísticas: jobs, perdas, resposta máxima e atraso máximo, em µs.
     - A thread recebe `this` em R0 (`Thread::start(handler(void*), arg, ...)`).
+  - **`rtos::Mutex` com PIP (Fase 5):** o escalonador usa a urgência **efetiva** da thread (`effRt_/effDeadline_/effPeriod_`); a base (`period_/deadline_`) fica separada.
+    - `Kernel::refreshEffective(t)` = base ou o esperador mais urgente dos mutexes que `t` detém (`heldMutexes_`). Com EDF isso é herança de **deadline**; com RM, de período. Uma thread comum que herda passa a contar como tempo real (`rtMask_`).
+    - A herança é transitiva (`propagateInheritance`, pela cadeia `blockedOn_` → dono; profundidade limitada por `MAX_THREADS`).
+    - A fila de espera é ordenada por urgência efetiva; o `unlock()` entrega o mutex direto ao esperador mais urgente e restaura o dono.
+    - `inheriting_` marca quando a urgência efetiva veio de um esperador. Os eventos de trace `PIP_inherit`/`PIP_restore` saem pareados.
+    - O mutex não é recursivo, não pode ser usado em ISR, e só o dono pode liberá-lo.
   - **Tempo de CPU por thread:** `Thread::cpuCycles()`, contabilizado em `miros_onContextSwitch()` (no PendSV) com `OS_getCycles()` = ticks × `cyclesPerTick` + sub-tick (funções do *port*).
   - API pública: `OS_init(span)`, `OS_run`, `OS_yield`, `OS_delay`, `OS_sleepUntil`, `OS_getTicks`, `OS_getCycles`, `OS_cyclesPerTick`, `OS_threadCount/At` e `OS_tickIsr`.
   - `MIROS_PREEMPTIVE` (1 por padrão) liga o *time-slicing* por tick entre threads comuns. Com 0, elas só trocam em yield, delay ou wait. A preempção de tempo real (EDF/RM) é sempre ativa.
@@ -41,7 +47,13 @@ O kernel é dividido em três camadas. Só o *port* e a BSP conhecem o hardware.
   - `OS_onIdle` (WFI só com `NDEBUG`). `Q_onAssert` grava `Q_assertModule`/`Q_assertLine` e, em Debug, para num laço; com `NDEBUG`, reseta.
 - `Core/Src/stm32g4xx_it.cpp`: handlers de falha, `SysTick_Handler` (→ `HAL_IncTick` + `rtos::OS_tickIsr`) e a **tabela de vetores em C++** (`vectors[]` em `.isr_vector`). A tabela do startup da ST está **comentada de propósito**. Os handlers têm linkage C (`extern "C"` em `stm32g4xx_it.h`).
 - `Core/Src/main.cpp`: só `OS_init` → `app::start()` → `OS_run` (a pilha da idle fica aqui).
-- **Aplicações** (`Core/App/app_phase<N>.cpp`, escolhida por `MIROS_APP` no CMake; o padrão é 4; ver `Core/Inc/app.h`).
+- **Aplicações** (`Core/App/app_phase<N>.cpp`, escolhida por `MIROS_APP` no CMake; o padrão é 5; ver `Core/Inc/app.h`).
+  - `app_phase5.cpp`: a inversão de prioridade clássica, com período de 1 s para todas.
+    - **L** tem D = 1000 ms e usa o recurso por 60 ms.
+    - **H** tem D = 100 ms e fase de 10 ms: 2 ms de CPU e depois 5 ms com o recurso.
+    - **M** tem D = 300 ms e fase de 20 ms: 150 ms de CPU, sem usar o recurso.
+    - `MIROS_PIP=1` usa um `rtos::Mutex`; `MIROS_PIP=0` usa um semáforo binário (`Semaphore{1,1}`), a condição "sem protocolo" do enunciado.
+    - Resultado esperado: sem PIP, H fica bloqueada cerca de 200 ms e perde o deadline em todo período; com PIP, o bloqueio cai para cerca de 50 ms e nenhum deadline é perdido.
   - `app_phase4.cpp`: τ1 (50/25 ms), τ2 (80/35 ms) e τ3 (200/5 ms), com U = 96,25%. A carga é simulada consumindo exatamente C de CPU **da própria thread** (`burnUs` com `cpuCycles`). Há também uma thread comum `background` e uma `reporter`, acordada a cada 1 s por um `SoftTimer` via semáforo, que publica a utilização medida (`taskResult[]`). O EDF não perde deadlines; o RM perde em τ2 (R2 = 85 ms > 80 ms). Cada arquivo só gera código quando `MIROS_APP == N`, o que permite compilar pela CubeIDE.
   - `app_phase1.cpp`: ping/pong (handshake por semáforos), worker (yield), ticker/waiter (delay + semáforo) e fpuA/fpuB (contexto da FPU).
   - `app_phase3.cpp`: produtor/consumidor, com 2 produtores, 2 consumidores e um supervisor que alterna a cada 2 s entre buffer cheio (produtores bloqueados) e buffer vazio (consumidores bloqueados). Cada item = (produtor+1)<<28 | sequência. A demo verifica ordem FIFO por produtor, integridade e conservação.
@@ -75,6 +87,7 @@ tests/run-phase1.ps1   teste automatizado da Fase 1 no Renode (MIROS_APP=1)
 tests/run-phase2.ps1   teste automatizado da Fase 2 (trace) no Renode (-App 1 ou 3)
 tests/run-phase3.ps1   teste automatizado da Fase 3 (produtor/consumidor) no Renode
 tests/run-phase4.ps1   teste automatizado da Fase 4 (EDF e RM) no Renode
+tests/run-phase5.ps1   teste automatizado da Fase 5 (sem e com PIP) no Renode
 tools/sysview_capture.py   cliente host do protocolo SystemView (captura + decodificação)
 Core/Trace/   integração do trace (SystemView + LPUART1) e configs SEGGER
 ThirdParty/SEGGER/   fontes oficiais SystemView/RTT (não editar)
@@ -130,7 +143,14 @@ Fase 4: `powershell -ExecutionPolicy Bypass -File tests/run-phase4.ps1 -Seconds 
 - **RM (controle negativo):** τ1 sem perdas e τ2 **com** perdas. O teste confirma que a detecção funciona e que a política compilada é outra.
 - O PowerShell trata `@('x', $a + 4)` como `('x', $a) + 4`: use `@('x', ($a + 4))`. O `RenodeTest.psm1` rejeita esse formato.
 
-Fase 2 (trace): `powershell -ExecutionPolicy Bypass -File tests/run-phase2.ps1 -Seconds 15 [-App 1|3|4]`. Com a app 4, verifica também a ausência de `DEADLINE_MISS` e cerca de 37,5 jobs/s.
+Fase 5: `powershell -ExecutionPolicy Bypass -File tests/run-phase5.ps1 -Seconds 10 [-Mode NoPIP|PIP|Both]`
+- **Sem PIP (11 verificações):** M começa com H bloqueada em todo período, o bloqueio de H passa de 60 ms (fica em cerca de 200 ms), H perde todos os deadlines e não há herança.
+- **Com PIP (12 verificações):** L herda a urgência de H na seção crítica, M nunca começa com H bloqueada, o bloqueio de H fica em no máximo 60 ms e nenhuma tarefa perde deadline.
+
+Fase 2 (trace): `powershell -ExecutionPolicy Bypass -File tests/run-phase2.ps1 -Seconds 15 [-App 1|3|4|5] [-Pip 0|1]`.
+- Com a app 4: verifica também a ausência de `DEADLINE_MISS` e cerca de 37,5 jobs/s.
+- Com a app 5 e PIP: verifica *inherit*/*restore* pareados e nenhum `DEADLINE_MISS`.
+- Com a app 5 sem PIP: verifica `DEADLINE_MISS` de H e nenhuma herança.
 - Sobe o Renode com a LPUART1 em TCP 19111 e usa `tools/sysview_capture.py` como host. O cliente faz handshake "SV", START, GET_NUMMODULES e GET_MODULE 0, como o SystemView.
 - **Verifica:** nenhum OVERFLOW, as 7 tarefas presentes, o módulo MiROS descrito, o SysTick a ~100 Hz, trocas de contexto, ready/bloqueio e eventos de API.
 - O cliente reenvia o hello a cada 2 s, porque bytes recebidos antes de o alvo ligar a UART são perdidos.

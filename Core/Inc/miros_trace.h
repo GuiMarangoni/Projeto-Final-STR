@@ -33,8 +33,12 @@ enum class Api : uint32_t {
     JobStart   = 5,   /* PeriodicTask: início do job (nº do job); o retorno
                          traz o tempo de resposta em µs */
     DeadlineMiss = 6, /* PeriodicTask: job terminou após o deadline (atraso µs) */
+    MutexLock    = 7, /* parâmetro: endereço do mutex */
+    MutexUnlock  = 8,
+    PipInherit   = 9, /* parâmetro: thread que passou a herdar urgência */
+    PipRestore   = 10,/* parâmetro: thread que voltou à urgência base */
 };
-inline constexpr uint32_t API_COUNT = 7U;
+inline constexpr uint32_t API_COUNT = 11U;
 
 #if MIROS_TRACE
 

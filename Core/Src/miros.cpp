@@ -92,11 +92,21 @@ public:
     static void setRealTime(Thread *t, uint32_t period, uint32_t deadline) {
         t->period_ = period;
         t->deadline_ = deadline;
-        rtMask_ |= bit(t);
+        refreshEffective(t);
     }
     static void setDeadline(Thread *t, uint32_t deadline) {
         t->deadline_ = deadline;
+        refreshEffective(t);
     }
+
+    /* ---- PIP (Fase 5) ---- */
+    static bool refreshEffective(Thread *t);   /* true se a urgência mudou */
+    static void propagateInheritance(Thread *t);
+    static void mutexEnqueue(Mutex *m, Thread *t);
+    static void mutexRemove(Mutex *m, Thread *t);
+    static Thread *mutexDequeue(Mutex *m);
+    static void heldPush(Thread *t, Mutex *m);
+    static void heldRemove(Thread *t, Mutex *m);
 
     static uint64_t nowCycles();
     static void accountSwitch();            /* no PendSV: tempo de CPU */
@@ -112,12 +122,20 @@ public:
 private:
     static uint32_t bit(Thread const *t) { return 1U << (t->id_ - 1U); }
 
-    /* 'a' é mais urgente que 'b' (ambas de tempo real)? */
+    /* 'a' é estritamente mais urgente que 'b'? Usa a urgência EFETIVA
+     * (com herança): tempo real > comum; entre tempo real, EDF = menor
+     * deadline absoluto, RM = menor período; entre comuns, nenhuma. */
     static bool moreUrgent(Thread const *a, Thread const *b) {
+        if (a->effRt_ != b->effRt_) {
+            return a->effRt_;
+        }
+        if (!a->effRt_) {
+            return false;
+        }
         if constexpr (SCHED_EDF) {
-            return timeBefore(a->deadline_, b->deadline_);   /* EDF */
+            return timeBefore(a->effDeadline_, b->effDeadline_);   /* EDF */
         } else {
-            return a->period_ < b->period_;                  /* RM */
+            return a->effPeriod_ < b->effPeriod_;                  /* RM */
         }
     }
     static Thread *pickRealTime();
@@ -166,6 +184,12 @@ void Kernel::add(Thread *t, uint32_t entry, void *arg,
     t->sleepTimer_.fire = &threadTimerFired;
     t->sleepTimer_.owner = t;
     t->sleepTimer_.linked = false;
+    t->heldMutexes_ = nullptr;
+    t->blockedOn_ = nullptr;
+    t->effRt_ = false;
+    t->effPeriod_ = 0U;
+    t->effDeadline_ = 0U;
+    t->inheriting_ = false;
     threads_[threadNum_] = t;
     ++threadNum_;
     trace::threadCreate(t);
@@ -206,9 +230,8 @@ void Kernel::wake(Thread *t) {
     }
     if (next == &idleThread) {
         sched();
-    } else if (t->isRealTime()
-               && (!next->isRealTime() || moreUrgent(t, next))) {
-        sched();
+    } else if (moreUrgent(t, next)) {
+        sched();                    /* mais urgente (tempo real/herança) */
     }
 }
 
@@ -476,6 +499,193 @@ void Semaphore::signal() {
     } else if (count_ < max_) {
         count_ = count_ + 1U;
     }
+}
+
+/* ========== Mutex com herança de prioridade (PIP) ========== */
+
+/* Recalcula a urgência efetiva de 't': a base (período/deadline próprios)
+ * ou a do esperador mais urgente entre os mutexes que 't' detém — o que for
+ * mais urgente. Atualiza rtMask_ e registra herança/restauração no trace.
+ * Devolve true se a urgência efetiva mudou. */
+bool Kernel::refreshEffective(Thread *t) {
+    bool rt = (t->period_ != 0U);
+    uint32_t period = t->period_;
+    uint32_t deadline = t->deadline_;
+    bool inherited = false;
+    for (Mutex *m = t->heldMutexes_; m != nullptr; m = m->nextHeld_) {
+        Thread const *w = m->head_;          /* fila ordenada: o 1º é o mais urgente */
+        if ((w == nullptr) || !w->effRt_) {
+            continue;
+        }
+        bool better = !rt;
+        if (rt) {
+            if constexpr (SCHED_EDF) {
+                better = timeBefore(w->effDeadline_, deadline);
+            } else {
+                better = (w->effPeriod_ < period);
+            }
+        }
+        if (better) {
+            rt = true;
+            period = w->effPeriod_;
+            deadline = w->effDeadline_;
+            inherited = true;
+        }
+    }
+
+    bool const wasInheriting = t->inheriting_;
+    bool const changed = (rt != t->effRt_) || (period != t->effPeriod_)
+                      || (deadline != t->effDeadline_);
+    t->effRt_ = rt;
+    t->effPeriod_ = period;
+    t->effDeadline_ = deadline;
+    t->inheriting_ = inherited;
+    if (t != &idleThread) {
+        if (rt) {
+            rtMask_ |= bit(t);
+        } else {
+            rtMask_ &= ~bit(t);
+        }
+    }
+    if (inherited && (changed || !wasInheriting)) {
+        trace::apiCall(trace::Api::PipInherit, reinterpret_cast<uint32_t>(t));
+    } else if (wasInheriting && !inherited) {
+        trace::apiCall(trace::Api::PipRestore, reinterpret_cast<uint32_t>(t));
+    }
+    return changed;
+}
+
+/* 't' ficou mais urgente (ou passou a esperar): propaga a herança pela
+ * cadeia de donos (transitividade). A cadeia é limitada pelo nº de threads
+ * (uma cadeia maior indicaria espera circular = deadlock). */
+void Kernel::propagateInheritance(Thread *t) {
+    for (uint32_t depth = 0U; t != nullptr; ++depth) {
+        Q_ASSERT(depth <= MAX_THREADS);
+        Mutex *m = t->blockedOn_;
+        if (m == nullptr) {
+            return;
+        }
+        mutexRemove(m, t);              /* reposiciona na fila do mutex */
+        mutexEnqueue(m, t);
+        Thread *owner = m->owner_;
+        if ((owner == nullptr) || !refreshEffective(owner)) {
+            return;                     /* dono já era tão urgente quanto */
+        }
+        t = owner;                      /* o dono pode estar esperando outro */
+    }
+}
+
+void Kernel::mutexEnqueue(Mutex *m, Thread *t) {
+    Thread **pp = &m->head_;
+    while ((*pp != nullptr) && !moreUrgent(t, *pp)) {   /* FIFO entre iguais */
+        pp = &(*pp)->nextWaiter_;
+    }
+    t->nextWaiter_ = *pp;
+    *pp = t;
+}
+
+void Kernel::mutexRemove(Mutex *m, Thread *t) {
+    Thread **pp = &m->head_;
+    while ((*pp != nullptr) && (*pp != t)) {
+        pp = &(*pp)->nextWaiter_;
+    }
+    if (*pp == t) {
+        *pp = t->nextWaiter_;
+    }
+    t->nextWaiter_ = nullptr;
+}
+
+Thread *Kernel::mutexDequeue(Mutex *m) {
+    Thread *t = m->head_;
+    if (t != nullptr) {
+        m->head_ = t->nextWaiter_;
+        t->nextWaiter_ = nullptr;
+    }
+    return t;
+}
+
+void Kernel::heldPush(Thread *t, Mutex *m) {
+    m->nextHeld_ = t->heldMutexes_;
+    t->heldMutexes_ = m;
+}
+
+void Kernel::heldRemove(Thread *t, Mutex *m) {
+    Mutex **pp = &t->heldMutexes_;
+    while ((*pp != nullptr) && (*pp != m)) {
+        pp = &(*pp)->nextHeld_;
+    }
+    if (*pp == m) {
+        *pp = m->nextHeld_;
+    }
+    m->nextHeld_ = nullptr;
+}
+
+void Mutex::lock() {
+    Q_REQUIRE(!port::inIsr());
+    Q_REQUIRE(port::irqEnabled());
+    trace::apiCall(trace::Api::MutexLock, reinterpret_cast<uint32_t>(this));
+    {
+        port::CriticalSection cs;
+        Thread *curr = OS_curr;
+        Q_REQUIRE(curr != Kernel::idle());
+        Q_REQUIRE(owner_ != curr);              /* não recursivo */
+
+        if (owner_ == nullptr) {
+            owner_ = curr;
+            Kernel::heldPush(curr, this);
+        } else {
+            /* ocupado: entra na fila (por urgência), bloqueia e faz o dono
+             * herdar a urgência, transitivamente pela cadeia de donos.
+             * Quem fizer unlock() entrega o mutex diretamente a esta thread. */
+            curr->blockedOn_ = this;
+            Kernel::mutexEnqueue(this, curr);
+            Kernel::makeNotReady(curr, ThreadState::Blocked);
+            if (Kernel::refreshEffective(owner_)) {
+                Kernel::propagateInheritance(owner_);
+            }
+            Kernel::sched();
+        }
+    }
+    trace::apiReturn(trace::Api::MutexLock, 0U);
+}
+
+bool Mutex::tryLock() {
+    Q_REQUIRE(!port::inIsr());
+    port::CriticalSection cs;
+    Thread *curr = OS_curr;
+    if (owner_ != nullptr) {
+        return false;
+    }
+    owner_ = curr;
+    Kernel::heldPush(curr, this);
+    return true;
+}
+
+void Mutex::unlock() {
+    Q_REQUIRE(!port::inIsr());
+    trace::apiCall(trace::Api::MutexUnlock, reinterpret_cast<uint32_t>(this));
+    port::CriticalSection cs;
+    Thread *curr = OS_curr;
+    Q_REQUIRE(owner_ == curr);                  /* só o dono libera */
+
+    /* o dono deixa de herdar a urgência dos esperadores deste mutex
+     * (mantém a herança vinda de outros mutexes que ainda detém) */
+    Kernel::heldRemove(curr, this);
+    Kernel::refreshEffective(curr);
+
+    Thread *next = Kernel::mutexDequeue(this);
+    if (next != nullptr) {
+        /* entrega direta ao esperador mais urgente, que passa a herdar dos
+         * esperadores restantes deste mutex */
+        owner_ = next;
+        next->blockedOn_ = nullptr;
+        Kernel::heldPush(next, this);
+        Kernel::refreshEffective(next);
+        Kernel::wake(next);
+    } else {
+        owner_ = nullptr;
+    }
+    Kernel::sched();    /* o dono pode ter perdido urgência herdada */
 }
 
 /* ===================== SoftTimer ====================== */

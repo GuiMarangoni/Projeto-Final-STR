@@ -1,5 +1,21 @@
 # CHANGELOG
 
+## 2026-11-25 — Fase 5: protocolo de herança de prioridade (PIP)
+### Adicionado
+- `rtos::Mutex`: PIP integrado ao kernel. No EDF, a herança é de deadline (no RM, de período), transitiva pela cadeia de donos, com fila de espera ordenada por urgência, entrega direta no `unlock` e restauração considerando os mutexes que a thread ainda detém. Também há `tryLock()`.
+- Urgência efetiva por thread (`effRt_`, `effDeadline_`, `effPeriod_`, `inheriting_`), separada da base; `Thread::effective*()` e `isInheriting()`.
+- Eventos de trace `Mutex_lock`, `Mutex_unlock`, `PIP_inherit` e `PIP_restore` (com o nome da tarefa via `%t`).
+- `Core/App/app_phase5.cpp`: cenário H/M/L; `MIROS_PIP` = 1 (mutex) ou 0 (semáforo binário).
+- `tests/run-phase5.ps1`: testes sem PIP (11 verificações) e com PIP (12).
+
+### Alterado
+- `Core/Src/miros.cpp`: `moreUrgent`, `pickRealTime`, `wake` e `rtMask_` passam a usar a urgência efetiva; `setRealTime`/`setDeadline` recalculam a efetiva.
+- `CMakeLists.txt`: `MIROS_APP` passa a ter padrão 5; nova opção `MIROS_PIP`.
+- `tests/run-phase2.ps1`: `-App 5 -Pip 0|1` (verifica herança pareada ou `DEADLINE_MISS`).
+
+### Corrigido
+- Eventos `PIP_restore` falsos no trace quando o `PeriodicTask` trocava o deadline base (a herança agora é marcada explicitamente).
+
 ## 2026-11-25 — Fase 4: tarefas periódicas e escalonador EDF
 ### Adicionado
 - **Base de tempo por software:** fila de temporizadores (`TimerNode`) ordenada por instante absoluto, disparada por `OS_tickIsr()`; `OS_sleepUntil()`; comparação de tempo tolerante ao *wrap*.
