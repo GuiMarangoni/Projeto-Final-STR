@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 2026-11-25 — README técnico
+### Adicionado
+- `README.md`: estado por fase, compilação e testes, arquitetura em camadas, TCB e máquina de estados, diagrama da pilha e da troca de contexto (PendSV/FPU), semáforo e FIFO, modelo de temporização independente e EDF/RM, modelagem do PIP (herança de deadline, transitiva), instrumentação SystemView, análise das linhas do tempo (EDF × RM; inversão sem e com PIP; cadeia transitiva), resumo dos testes, limitações, declaração de uso de IA generativa e licenças.
+
 ## 2026-11-25 — Teste de herança transitiva (PIP em cadeia)
 ### Adicionado
 - `Core/App/app_phase6.cpp` (`MIROS_APP=6`): cadeia H → B → M → A → L com o interferente X; verifica a herança direta e a transitiva, a restauração em cada `unlock` e a herança mantida enquanto um mutex aninhado continua retido.

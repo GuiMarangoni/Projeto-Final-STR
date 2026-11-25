@@ -31,7 +31,7 @@ Projeto: kernel determinístico em **C++20** para o STM32G474RE, evoluindo o MiR
 | 3 (15%) | Produtor/consumidor em FIFO circular com semáforos (mutex + cheio + vazio), bloqueio passivo | **Feito** (`BoundedFifo`, `app_phase3.cpp`), verificado no Renode, inclusive pelo trace com os semáforos nomeados. Placa não testada |
 | 4 (20%) | Escalonador EDF + tarefa periódica *run-to-completion*, sem alocação dinâmica, base de tempo por software, portátil | **Feito**: EDF (+ RM para comparação), `PeriodicTask`, fila de temporizadores, `SoftTimer`. O núcleo não usa nenhum registrador do STM32 (só `OS_tickIsr` + relógio do *port*); o ELF não tem funções de *heap*. Verificado no Renode |
 | 5 (20%) | PIP (herança de deadline no EDF); trace sem e com protocolo (3 tarefas) | **Feito**: `rtos::Mutex` (PIP) e `app_phase5.cpp`, nas duas condições, verificado no Renode pelas métricas e pelo trace. A herança **transitiva** e os mutexes **aninhados** foram verificados por `app_phase6` / `run-pip-chain.ps1` |
-| Entrega | Git sem binários, README técnico, slides, declaração de uso de IA generativa | Git: **feito** (local, `main`). README e slides: **faltam** |
+| Entrega | Git sem binários, README técnico, slides, declaração de uso de IA generativa | Git: **feito** (local, `main`). README: **feito**, mas faltam os nomes da equipe, as capturas do SystemView e a complementação da seção de IA pela equipe. Slides: **faltam** |
 
 ## Decisões de projeto (25/11/2026)
 - **Fase 4:** escalonador **EDF** (deadline absoluto; prioridade dinâmica).
@@ -152,10 +152,11 @@ GNU Arm toolchain (MSYS2 ucrt64, GCC 16.1), CMake + Ninja, gdb-multiarch, Renode
 - 25/11/2026: **Fase 3** commitada (`f90ff1f`).
 - 25/11/2026: **Fase 4** commitada (`b72c997`).
 - 25/11/2026: **Fase 5** commitada (`64077b3`).
-- 25/11/2026: teste de herança transitiva e de mutexes aninhados (`app_phase6`, `run-pip-chain.ps1`).
+- 25/11/2026: teste de herança transitiva e de mutexes aninhados, commitado (`c91ee2c`).
+- 25/11/2026: `README.md` técnico (arquitetura, diagramas de pilha e de troca de contexto, temporização, PIP, análise das linhas do tempo, testes, limitações, uso de IA, licenças).
 
 ## Próximas tarefas recomendadas
-1. Commit do teste de herança transitiva (com autorização).
-2. Instalar o SEGGER SystemView e conferir as linhas do tempo ao vivo (recorder IP 127.0.0.1:19111). Capturar as imagens para o README e os slides: app 4 (EDF × RM) e app 5 (sem e com PIP).
-3. README técnico (arquitetura, diagramas de pilha/contexto, herança, temporização, análise do trace) e declaração de uso de IA generativa.
-5. Slides da apresentação; conseguir a placa NUCLEO-G474RE para a validação física e a demonstração.
+1. Commit do README (com autorização).
+2. Instalar o SEGGER SystemView e conferir as linhas do tempo ao vivo (recorder IP 127.0.0.1:19111). Capturar as imagens para o README (Seção 9) e os slides: app 4 (EDF × RM) e app 5 (sem e com PIP).
+3. A equipe completa no README: nomes, seção 12 (revisão e estudo do código) e capturas de tela.
+4. Slides da apresentação; conseguir a placa NUCLEO-G474RE para a validação física e a demonstração.
