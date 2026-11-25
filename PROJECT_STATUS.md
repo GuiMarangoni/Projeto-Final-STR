@@ -1,10 +1,11 @@
 # PROJECT_STATUS — str-miros-stm32
 
-_Última atualização: 25/11/2026 (Fase 2 implementada e validada no Renode; ainda não commitada)_
+_Última atualização: 25/11/2026 (Fase 3 implementada e validada no Renode; ainda não commitada)_
 
 ## Estado atual
 - **Fase 1** commitada (`1e9dfdd`): o TCB virou classe, há `yield()`, um semáforo com fila FIFO e um PendSV `extern "C"`/`naked` com suporte a FPU (threads na PSP), com o kernel dividido em núcleo, *port* e BSP.
-- **Fase 2** implementada: o kernel está instrumentado com SEGGER SystemView, e o trace é transmitido ao vivo pela LPUART1. No Renode a UART fica exposta em TCP (porta 19111), e o teste automatizado com um host próprio que fala o protocolo do SystemView passa: nenhuma perda, todas as tarefas, ISR do SysTick, trocas de contexto e eventos de API.
+- **Fase 3** implementada: `rtos::BoundedFifo<T, N>` (buffer circular com 3 semáforos) e a demo com 2 produtores e 2 consumidores, que alterna entre buffer cheio e buffer vazio. Passa no teste automatizado nos modos preemptivo e cooperativo, sem perda, desordem ou corrupção de itens, e com o bloqueio passivo observado nos dois casos.
+- **Fase 2** commitada (`5d61cf8`): o kernel está instrumentado com SEGGER SystemView, e o trace é transmitido ao vivo pela LPUART1. No Renode a UART fica exposta em TCP (porta 19111), e o teste automatizado com um host próprio que fala o protocolo do SystemView passa: nenhuma perda, todas as tarefas, ISR do SysTick, trocas de contexto e eventos de API.
 - **Pendências:**
   - **conferir a visualização no aplicativo SEGGER SystemView**, que ainda não está instalado e precisa ser instalado pelo usuário, porque exige aceitar a licença;
   - **testar na placa física**, que não está disponível.
@@ -20,7 +21,7 @@ Projeto: kernel determinístico em **C++20** para o STM32G474RE, evoluindo o MiR
 | 1 | Semáforo com contador + fila de bloqueio (sem espera ativa) | **Feito** (`rtos::Semaphore`, fila FIFO intrusiva), verificado |
 | 1 | Rodar na placa sem HardFault/UsageFault | Verificado só no Renode; **placa não testada** |
 | 2 (20%) | Trace SystemView/Trace Compass via memória, ITM ou UART; eventos de troca de contexto, ISRs, semáforos e API; linha do tempo contínua | **Feito** (SystemView via LPUART1), verificado no Renode com host próprio. **Falta** conferir no aplicativo SystemView e na placa |
-| 3 (15%) | Produtor/consumidor em FIFO circular com semáforos (mutex + cheio + vazio), bloqueio passivo | **Falta** (o semáforo da Fase 1 já atende) |
+| 3 (15%) | Produtor/consumidor em FIFO circular com semáforos (mutex + cheio + vazio), bloqueio passivo | **Feito** (`BoundedFifo`, `app_phase3.cpp`), verificado no Renode, inclusive pelo trace com os semáforos nomeados. Placa não testada |
 | 4 (20%) | Escalonador EDF + tarefa periódica *run-to-completion*, sem alocação dinâmica, base de tempo por software, portátil | **Falta**. Base pronta: `OS_tickIsr()` genérico, núcleo separado do *port* |
 | 5 (20%) | PIP (herança de deadline no EDF); trace sem e com protocolo (3 tarefas) | **Falta** |
 | Entrega | Git sem binários, README técnico, slides, declaração de uso de IA generativa | Git: **feito** (local, `main`). README e slides: **faltam** |
@@ -48,6 +49,9 @@ Projeto: kernel determinístico em **C++20** para o STM32G474RE, evoluindo o MiR
 | Emulação Renode 1.17 + GDB :3333 + VS Code | str-renode.resc, .vscode/ | Funcionando |
 | Trace SystemView: tarefas, ready/bloqueio, trocas de contexto, idle, ISR SysTick, API (yield/delay/wait/signal/tryWait) | Core/Inc/miros_trace.h, Core/Trace/*, ThirdParty/SEGGER | Implementado. Verificado no Renode com `tools/sysview_capture.py`; **não** verificado no aplicativo SystemView nem na placa |
 | Transporte LPUART1 921 600 baud, protocolo REC, comandos estendidos | Core/Trace/sysview_uart.cpp | Verificado no Renode (handshake, START, GET_MODULE) |
+| `rtos::BoundedFifo<T, N>` (put/get bloqueantes, semáforos nomeados no trace) | Core/Inc/bounded_fifo.h | Implementado, verificado (Fase 3) |
+| Demo produtor/consumidor (2P/2C + supervisor, regimes cheio/vazio) | Core/App/app_phase3.cpp | Implementada, verificada nos dois modos |
+| Seleção de aplicação (`MIROS_APP` = 1 ou 3) | Core/Inc/app.h, Core/App/, CMakeLists.txt | Implementada |
 
 ## Problemas conhecidos
 - **A1 (parcial):** `HAL_Init()` não é chamado: `HAL_GetTick()` fica parado durante a configuração do clock, e os retornos de `HAL_RCC_*Config` são ignorados. Na placa, se o PLL falhar, o tick fica errado sem aviso. No Renode, `HAL_RCC_ClockConfig` retorna erro (latência da flash não emulada), sem efeito na demo.
@@ -82,6 +86,13 @@ Projeto: kernel determinístico em **C++20** para o STM32G474RE, evoluindo o MiR
   - 1530 ISRs do SysTick (100,0/s) e 10 015 trocas de contexto, com ready e bloqueio balanceados (4151/4151).
   - Eventos de API: yield 4258, delay 150, wait 3924, signal 3924.
   - As 7 tarefas aparecem pelo nome, e o módulo "MiROS" é descrito.
+- **Fase 3 — `tests/run-phase3.ps1`** (10 s simulados): 16/16 OK nos modos preemptivo e cooperativo.
+  - 422 itens produzidos e 414 consumidos; a diferença de 8 é o conteúdo do buffer.
+  - 0 erros de ordem e 0 de corrupção; 4 trocas de regime; ocupação máxima de 8.
+  - Produtores bloqueados com o buffer cheio em 472 ticks; consumidores bloqueados com ele vazio em 400 ticks.
+  - CPU na idle no fim (espera passiva).
+  - **Teste negativo:** `put()` sem bloquear quando cheio → o teste acusou perda (140 664 itens a mais), desordem e ausência de bloqueio. Código restaurado e retestado.
+- **Trace da Fase 3 — `run-phase2.ps1 -App 3`:** 12/12 OK, 0 OVERFLOW, as 5 tarefas e os 3 semáforos nomeados (`fifo.notFull/notEmpty/mutex`).
 - **Regressão da Fase 1 com o trace compilado:** 14/14 (preemptivo) e 13/13 (cooperativo). Build com `MIROS_TRACE=OFF` sem warnings. Arquivos de `Core/Trace` compilam vazios no estilo CubeIDE.
 - **Teste negativo:** a primeira versão da ISR de RX perdia o comando `GET_MODULE` (2 bytes) e o teste detectou. Corrigido com a retenção dos comandos estendidos.
 - **Teste negativo (Fase 1):** sem o salvamento de s16–s31 no PendSV, o teste acusou 588 erros de FPU, o que comprova a sensibilidade. O código foi restaurado e retestado.
@@ -95,11 +106,12 @@ GNU Arm toolchain (MSYS2 ucrt64, GCC 16.1), CMake + Ninja, gdb-multiarch, Renode
 - 25/11/2026: diagnóstico inicial; toolchain, CMake e VS Code; Renode 1.17; correção do clock.
 - 25/11/2026: `git init` + commit inicial (`294c05f`).
 - 25/11/2026: **Fase 1** commitada (`1e9dfdd`).
-- 25/11/2026: **Fase 2** (ver CHANGELOG): trace SEGGER SystemView via LPUART1, cliente de captura e teste automatizado.
+- 25/11/2026: **Fase 2** commitada (`5d61cf8`).
+- 25/11/2026: **Fase 3** (ver CHANGELOG): `BoundedFifo`, app produtor/consumidor, seleção de app, módulo comum de testes.
 
 ## Próximas tarefas recomendadas
-1. Commit da Fase 2 (com autorização).
-2. Instalar o SEGGER SystemView e conferir a linha do tempo ao vivo (recorder IP 127.0.0.1:19111).
-3. Fase 3: produtor/consumidor (FIFO circular + 3 semáforos).
-4. Fase 4: EDF + tarefas periódicas com ativação absoluta.
+1. Commit da Fase 3 (com autorização).
+2. Instalar o SEGGER SystemView e conferir a linha do tempo ao vivo (recorder IP 127.0.0.1:19111), com as apps 1 e 3.
+3. Fase 4: EDF + tarefas periódicas com ativação absoluta (base de tempo por software).
+4. Fase 5: PIP (herança de deadline) + demo de inversão de prioridade.
 5. README técnico e declaração de uso de IA generativa.

@@ -1,5 +1,21 @@
 # CHANGELOG
 
+## 2026-11-25 — Fase 3: produtor/consumidor
+### Adicionado
+- `Core/Inc/bounded_fifo.h`: `rtos::BoundedFifo<T, N>`, buffer circular com os semáforos notFull, notEmpty e mutex; `nameForTrace()`.
+- `Core/App/app_phase3.cpp`: 2 produtores, 2 consumidores e um supervisor; regimes cheio/vazio a cada 2 s; verificação de ordem, integridade e conservação dos itens.
+- `Core/Inc/app.h` e a opção `MIROS_APP` do CMake (padrão 3): seleção da aplicação de demonstração.
+- `rtos::trace::nameResource()`: nomes de objetos no SystemView (reenviados a cada START).
+- `tools/sysview_capture.py`: decodifica `NAME_RESOURCE`.
+- `tests/RenodeTest.psm1`: funções comuns dos testes (build, Renode, leitura de variáveis, relatório).
+- `tests/run-phase3.ps1`: teste automatizado da Fase 3 (16 verificações).
+
+### Alterado
+- `Core/Src/main.cpp` → `Core/App/app_phase1.cpp` (`git mv`): a demo da Fase 1 virou `app::start()` com `MIROS_APP=1`. O novo `main.cpp` só faz `OS_init` → `app::start` → `OS_run`.
+- `tests/run-phase1.ps1`: usa `RenodeTest.psm1` (mesmas verificações) e `MIROS_APP=1`.
+- `tests/run-phase2.ps1`: usa `RenodeTest.psm1`; parâmetro `-App 1|3`; com a app 3, verifica os nomes dos semáforos.
+- `CMakeLists.txt`: inclui `Core/App/*.cpp` e a opção `MIROS_APP`.
+
 ## 2026-11-25 — Fase 2: trace com SEGGER SystemView via UART
 ### Adicionado
 - `ThirdParty/SEGGER/`: fontes oficiais SystemView V4.12.0 e RTT V8.58.0 (GitHub SEGGERMicro, licença tipo BSD), só os arquivos necessários.

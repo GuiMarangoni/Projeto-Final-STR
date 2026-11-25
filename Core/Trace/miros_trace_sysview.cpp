@@ -47,6 +47,21 @@ inline U32 taskId(Thread const *t) {
     return reinterpret_cast<U32>(t);
 }
 
+/* Registro de nomes de recursos (semáforos etc.), reenviado a cada START. */
+struct NamedResource {
+    void const *obj;
+    char const *name;
+};
+NamedResource resources[16];
+uint32_t resourceCount = 0U;
+
+void sendResourceNames() {
+    for (uint32_t i = 0U; i < resourceCount; ++i) {
+        SEGGER_SYSVIEW_NameResource(reinterpret_cast<U32>(resources[i].obj),
+                                    resources[i].name);
+    }
+}
+
 /* Tempo do sistema em microssegundos (tick do kernel = 10 ms). */
 U64 getTimeUs() {
     return static_cast<U64>(uwTick) * (1000000U / TICKS_PER_SEC);
@@ -68,6 +83,7 @@ void sendTaskList() {
         info.StackUsage = static_cast<U32>((stk.size() - t->stackFreeWords()) * 4U);
         SEGGER_SYSVIEW_SendTaskInfo(&info);
     }
+    sendResourceNames();    /* chamada no START: nomes dos recursos também */
 }
 
 void sendSysDesc() {
@@ -126,6 +142,17 @@ void apiCall(Api id, uint32_t param) {
     } else {
         SEGGER_SYSVIEW_RecordU32(evt, param);
     }
+}
+
+void nameResource(void const *obj, char const *name) {
+    uint32_t const primask = __get_PRIMASK();
+    __disable_irq();
+    if (resourceCount < (sizeof(resources) / sizeof(resources[0]))) {
+        resources[resourceCount] = NamedResource{obj, name};
+        ++resourceCount;
+    }
+    __set_PRIMASK(primask);
+    SEGGER_SYSVIEW_NameResource(reinterpret_cast<U32>(obj), name);  /* se gravando */
 }
 
 void apiReturn(Api id, uint32_t result) {

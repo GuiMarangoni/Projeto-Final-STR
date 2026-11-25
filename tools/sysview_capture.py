@@ -90,7 +90,7 @@ def decode(data):
         "bytes": len(data), "packets": 0, "events": Counter(), "overflows": 0,
         "dropped": 0, "tasks": {}, "sysdesc": [], "modules": [], "init": None,
         "cycles": 0, "api_events": Counter(), "decode_error": None,
-        "isr_ids": Counter(),
+        "isr_ids": Counter(), "resources": {},
     }
     module_offset = None
     while r.i < len(data):
@@ -143,6 +143,10 @@ def decode(data):
             pr = Reader(vals[0])
             st["init"] = {"sysfreq": pr.varint(), "cpufreq": pr.varint(),
                           "rambase": pr.varint(), "idshift": pr.varint()}
+        elif evt == 25:                                # NAME_RESOURCE
+            pr = Reader(vals[0])
+            rid = pr.varint()
+            st["resources"][rid] = pr.string()
         elif evt >= 32 and module_offset is not None and evt >= module_offset:
             st["api_events"][evt - module_offset] += 1
     return st
@@ -240,6 +244,7 @@ def main():
     print("sysdesc          : %s" % st["sysdesc"])
     print("módulos          : %s" % [m["desc"][:40] for m in st["modules"]])
     print("tarefas          : %s" % names)
+    print("recursos         : %s" % sorted(st["resources"].values()))
     print("eventos          : %s" % dict(st["events"].most_common()))
     print("ISRs (id: n)     : %s" % dict(st["isr_ids"]))
     print("API (id: n)      : %s" % dict(sorted(st["api_events"].items())))
@@ -253,6 +258,7 @@ def main():
         out["api_events"] = {str(k): v for k, v in st["api_events"].items()}
         out["isr_ids"] = {str(k): v for k, v in st["isr_ids"].items()}
         out["tasks"] = {str(k): v for k, v in st["tasks"].items()}
+        out["resources"] = {str(k): v for k, v in st["resources"].items()}
         out["hello"] = hello.decode("latin-1")
         with open(args.json, "w", encoding="utf-8") as f:
             json.dump(out, f, indent=2, ensure_ascii=False)

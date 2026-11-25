@@ -44,6 +44,9 @@ void isrEnter();
 void isrExit();
 void apiCall(Api id, uint32_t param);
 void apiReturn(Api id, uint32_t result);
+/* Dá nome a um objeto (ex.: semáforo) para exibição no trace. O nome é
+ * guardado e reenviado sempre que a gravação (re)começa. */
+void nameResource(void const *obj, char const *name);
 
 #else
 
@@ -56,6 +59,7 @@ inline void isrEnter() {}
 inline void isrExit() {}
 inline void apiCall(Api, uint32_t) {}
 inline void apiReturn(Api, uint32_t) {}
+inline void nameResource(void const *, char const *) {}
 
 #endif
 

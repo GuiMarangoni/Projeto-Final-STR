@@ -28,7 +28,12 @@ O kernel é dividido em três camadas. Só o *port* e a BSP conhecem o hardware.
   - `OS_onStartup` programa o SysTick a 100 Hz usando a constante `SYSCLK_HZ` = 170 MHz, e **não** `SystemCoreClockUpdate()`, porque no Renode o RCC é um stub e o valor lido sai errado.
   - `OS_onIdle` (WFI só com `NDEBUG`). `Q_onAssert` grava `Q_assertModule`/`Q_assertLine` e, em Debug, para num laço; com `NDEBUG`, reseta.
 - `Core/Src/stm32g4xx_it.cpp`: handlers de falha, `SysTick_Handler` (→ `HAL_IncTick` + `rtos::OS_tickIsr`) e a **tabela de vetores em C++** (`vectors[]` em `.isr_vector`). A tabela do startup da ST está **comentada de propósito**. Os handlers têm linkage C (`extern "C"` em `stm32g4xx_it.h`).
-- `Core/Src/main.cpp`: demo/validação da Fase 1, com as threads ping/pong (handshake por semáforos), worker (yield), ticker/waiter (delay + semáforo) e fpuA/fpuB (verificação do contexto da FPU). As threads têm nome (`start(handler, stack, "nome")`), usado pelo trace.
+- `Core/Src/main.cpp`: só `OS_init` → `app::start()` → `OS_run` (a pilha da idle fica aqui).
+- **Aplicações** (`Core/App/app_phase<N>.cpp`, escolhida por `MIROS_APP` no CMake; o padrão é 3; ver `Core/Inc/app.h`). Cada arquivo só gera código quando `MIROS_APP == N`, o que permite compilar pela CubeIDE.
+  - `app_phase1.cpp`: ping/pong (handshake por semáforos), worker (yield), ticker/waiter (delay + semáforo) e fpuA/fpuB (contexto da FPU).
+  - `app_phase3.cpp`: produtor/consumidor, com 2 produtores, 2 consumidores e um supervisor que alterna a cada 2 s entre buffer cheio (produtores bloqueados) e buffer vazio (consumidores bloqueados). Cada item = (produtor+1)<<28 | sequência. A demo verifica ordem FIFO por produtor, integridade e conservação.
+  - As threads têm nome (`start(handler, stack, "nome")`), usado pelo trace.
+- **`rtos::BoundedFifo<T, N>`** (`Core/Inc/bounded_fifo.h`): buffer circular com os semáforos `notFull_` (N), `notEmpty_` (0) e `mutex_` (binário). A ordem é sempre "vaga/item primeiro, mutex depois", para evitar deadlock. `nameForTrace()` dá nome aos três semáforos no SystemView, via `trace::nameResource`.
 - **Trace (Fase 2): SEGGER SystemView via LPUART1** (`MIROS_TRACE`, ligado por padrão no CMake).
   - `Core/Inc/miros_trace.h` define os *hooks* que o núcleo chama: criação de thread, ready/not-ready, troca de contexto, entrada e saída de ISR, chamada e retorno de API. Com `MIROS_TRACE=0` todos são funções inline vazias.
   - `Core/Trace/miros_trace_sysview.cpp` liga esses *hooks* ao SystemView: lista de tarefas, módulo de API "MiROS" (IDs em `trace::Api`) e timestamp em ciclos de CPU calculado pelo SysTick (`uwTick*(LOAD+1)+(LOAD-VAL)`). Por isso o `HAL_IncTick()` **precisa** ser a 1ª instrução do `SysTick_Handler`.
@@ -51,8 +56,11 @@ nucleog474re-1.17.repl / nucleog474re.repl   descrição da placa para o Renode 
 str-miros-stm32.launch   depuração remota GDB (STM32CubeIDE)
 CMakeLists.txt, CMakePresets.json, gcc-arm-none-eabi.cmake   build CMake/Ninja
 .vscode/   tarefas, depuração e configurações do VS Code
-tests/run-phase1.ps1   teste automatizado da Fase 1 no Renode
-tests/run-phase2.ps1   teste automatizado da Fase 2 (trace) no Renode
+Core/App/   aplicações de demonstração por fase (MIROS_APP)
+tests/RenodeTest.psm1   funções comuns dos testes (build, Renode, leitura de variáveis, relatório)
+tests/run-phase1.ps1   teste automatizado da Fase 1 no Renode (MIROS_APP=1)
+tests/run-phase2.ps1   teste automatizado da Fase 2 (trace) no Renode (-App 1 ou 3)
+tests/run-phase3.ps1   teste automatizado da Fase 3 (produtor/consumidor) no Renode
 tools/sysview_capture.py   cliente host do protocolo SystemView (captura + decodificação)
 Core/Trace/   integração do trace (SystemView + LPUART1) e configs SEGGER
 ThirdParty/SEGGER/   fontes oficiais SystemView/RTT (não editar)
@@ -99,7 +107,11 @@ powershell -ExecutionPolicy Bypass -File tests/run-phase1.ps1 -Preemptive 0
 - **Modo cooperativo:** o período do `ticker` atrasa até ~4% (o `OS_delay` é relativo e espera a thread atual ceder a CPU). É esperado e está tolerado pelo teste.
 - O script gera os builds em `build/test-p0` e `build/test-p1`, com caminhos relativos e sem espaços, que é o que o Renode exige.
 
-Fase 2 (trace): `powershell -ExecutionPolicy Bypass -File tests/run-phase2.ps1 -Seconds 15`
+Fase 3: `powershell -ExecutionPolicy Bypass -File tests/run-phase3.ps1 -Seconds 10 [-Preemptive 0]`
+- **Verifica (16):** progresso, ambos os produtores e consumidores ativos, itens íntegros, ordem FIFO por produtor, conservação (produzido − consumido = itens em trânsito, no máximo capacidade + 2), trocas de regime, ocupação máxima de 8, bloqueio com buffer cheio e vazio observado pelo supervisor (estado `Blocked`) e pilhas.
+- **Sensibilidade comprovada:** com o `put()` sem bloquear quando cheio, o teste acusa perda de itens, desordem e falta de bloqueio.
+
+Fase 2 (trace): `powershell -ExecutionPolicy Bypass -File tests/run-phase2.ps1 -Seconds 15 [-App 3]`
 - Sobe o Renode com a LPUART1 em TCP 19111 e usa `tools/sysview_capture.py` como host. O cliente faz handshake "SV", START, GET_NUMMODULES e GET_MODULE 0, como o SystemView.
 - **Verifica:** nenhum OVERFLOW, as 7 tarefas presentes, o módulo MiROS descrito, o SysTick a ~100 Hz, trocas de contexto, ready/bloqueio e eventos de API.
 - O cliente reenvia o hello a cada 2 s, porque bytes recebidos antes de o alvo ligar a UART são perdidos.
