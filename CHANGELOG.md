@@ -1,5 +1,27 @@
 # CHANGELOG
 
+## 2026-11-25 — Fase 2: trace com SEGGER SystemView via UART
+### Adicionado
+- `ThirdParty/SEGGER/`: fontes oficiais SystemView V4.12.0 e RTT V8.58.0 (GitHub SEGGERMicro, licença tipo BSD), só os arquivos necessários.
+- `Core/Inc/miros_trace.h`: *hooks* de trace do kernel (inline vazios com `MIROS_TRACE=0`).
+- `Core/Trace/miros_trace_sysview.cpp`: integração com o SystemView (tarefas, ready/bloqueio, troca de contexto, idle, ISR, módulo de API "MiROS", timestamp via SysTick).
+- `Core/Trace/sysview_uart.{h,cpp}`: transporte pela LPUART1 (PA2/PA3, 921 600 baud, protocolo REC, interrupção por byte, retenção de comandos estendidos).
+- `Core/Trace/SEGGER_*_Conf.h`, `Global.h`: configuração (buffer de 8 KB, *lock* por PRIMASK, sem assembly do RTT).
+- `Core/Inc/bsp.h`: `bsp::SYSCLK_HZ`.
+- `rtos::Thread::name()`, `stack()`, `OS_threadCount()` e `OS_threadAt()`; parâmetro `name` em `Thread::start`.
+- `tools/sysview_capture.py`: cliente host do protocolo SystemView (captura e decodificação).
+- `tests/run-phase2.ps1`: teste automatizado da Fase 2 (11 verificações).
+
+### Alterado
+- `Core/Src/miros.cpp`: chamadas aos *hooks* de trace; `miros_onContextSwitch()` (C) chamada pelo PendSV.
+- `Core/Src/miros_port_cm4f.cpp`: o PendSV chama `miros_onContextSwitch` antes de restaurar a próxima thread.
+- `Core/Src/stm32g4xx_it.cpp`: `SysTick_Handler` com `trace::isrEnter/isrExit` (depois de `HAL_IncTick`); *aliases* fracos das IRQs com linkage C, para que uma definição forte os substitua.
+- `Core/Src/bsp.cpp`: usa `bsp::SYSCLK_HZ`.
+- `Core/Src/main.cpp`: nomes das threads.
+- `CMakeLists.txt`: opção `MIROS_TRACE` (ON), fontes e includes da SEGGER (com `-w` só no código de terceiros).
+- `str-renode.resc`: LPUART1 exposta em TCP (`$sysviewPort`, padrão 19111).
+- `tests/run-phase1.ps1`: variável `$args` renomeada para `$renodeArgs`.
+
 ## 2026-11-25 — Fase 1: concorrência cooperativa e semáforo
 ### Adicionado
 - `rtos::Thread` (TCB como classe, `enum class ThreadState`, pilha em `std::span`, `stackFreeWords()`).

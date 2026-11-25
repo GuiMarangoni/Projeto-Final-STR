@@ -10,6 +10,13 @@ $repl?=$ORIGIN/nucleog474re-1.17.repl
 mach create $name
 
 machine LoadPlatformDescription $repl
+
+# Fase 2: trace SystemView pela LPUART1, exposta numa porta TCP do host.
+# No SystemView: Target > Recorder Configuration > IP, 127.0.0.1:19111.
+# (false = sem bytes de negociação telnet no fluxo binário)
+$sysviewPort?=19111
+emulation CreateServerSocketTerminal $sysviewPort "sysview" false
+connector Connect sysbus.lpuart1 sysview
 #machine EnableProfiler $ORIGIN/metrics.dump
 
 #showAnalyzer sysbus.usart2

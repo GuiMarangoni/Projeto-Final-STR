@@ -30,11 +30,32 @@ file(GLOB HAL_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_SOURCE_DIR}/Drivers/STM32G4xx_HAL_Driver/Src/*.c
 )
 
-add_executable(${TARGET_NAME} ${APP_SOURCES} ${HAL_SOURCES})
+# ---- Trace (Fase 2): SEGGER SystemView sobre LPUART1 ----
+option(MIROS_TRACE "Instrumentação do kernel com SEGGER SystemView" ON)
+set(SEGGER_DIR ${CMAKE_SOURCE_DIR}/ThirdParty/SEGGER)
+set(TRACE_SOURCES "")
+if(MIROS_TRACE)
+    file(GLOB TRACE_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/Core/Trace/*.cpp)
+    set(SEGGER_SOURCES
+        ${SEGGER_DIR}/SystemView/SYSVIEW/SEGGER_SYSVIEW.c
+        ${SEGGER_DIR}/SystemView/Sample/COMM/SEGGER_SYSVIEW_REC.c
+        ${SEGGER_DIR}/RTT/RTT/SEGGER_RTT.c
+    )
+    # código de terceiros: sem warnings próprios (não é editado)
+    set_source_files_properties(${SEGGER_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")
+    list(APPEND TRACE_SOURCES ${SEGGER_SOURCES})
+endif()
+
+add_executable(${TARGET_NAME} ${APP_SOURCES} ${HAL_SOURCES} ${TRACE_SOURCES})
 set_target_properties(${TARGET_NAME} PROPERTIES SUFFIX ".elf")
 
 target_include_directories(${TARGET_NAME} PRIVATE
     ${CMAKE_SOURCE_DIR}/Core/Inc
+    ${CMAKE_SOURCE_DIR}/Core/Trace
+    ${SEGGER_DIR}/SystemView/SYSVIEW
+    ${SEGGER_DIR}/SystemView/SEGGER
+    ${SEGGER_DIR}/SystemView/Sample/COMM
+    ${SEGGER_DIR}/RTT/RTT
     ${CMAKE_SOURCE_DIR}/Drivers/STM32G4xx_HAL_Driver/Inc
     ${CMAKE_SOURCE_DIR}/Drivers/STM32G4xx_HAL_Driver/Inc/Legacy
     ${CMAKE_SOURCE_DIR}/Drivers/CMSIS/Device/ST/STM32G4xx/Include
@@ -48,6 +69,7 @@ target_compile_definitions(${TARGET_NAME} PRIVATE
     USE_HAL_DRIVER
     STM32G474xx
     MIROS_PREEMPTIVE=${MIROS_PREEMPTIVE}
+    MIROS_TRACE=$<BOOL:${MIROS_TRACE}>
     $<$<CONFIG:Debug>:DEBUG>
 )
 

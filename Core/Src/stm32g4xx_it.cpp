@@ -22,6 +22,7 @@
 #include "stm32g4xx_it.h"
 
 #include "miros.h"
+#include "miros_trace.h"
 
 /******************************************************************************/
 /*           Cortex-M4 Processor Interruption and Exception Handlers          */
@@ -100,8 +101,10 @@ void DebugMon_Handler(void)
   */
 void SysTick_Handler(void)
 {
-  HAL_IncTick();
+  HAL_IncTick();               /* 1º: uwTick é a base do timestamp do trace */
+  rtos::trace::isrEnter();
   rtos::OS_tickIsr();
+  rtos::trace::isrExit();
 }
 
 /******************************************************************************/
@@ -129,6 +132,9 @@ void Default_Handler(void)
 }
 
 //redefindo outras interrupções para o tratamento padrão
+// Linkage C: uma definição forte em outro arquivo (ex.: LPUART1_IRQHandler
+// em Core/Trace/sysview_uart.cpp) substitui o alias fraco.
+extern "C" {
 void WWDG_IRQHandler(void) __attribute__((weak, alias("Default_Handler")));
 void PVD_PVM_IRQHandler(void) __attribute__((weak, alias("Default_Handler")));
 void RTC_TAMP_LSECSS_IRQHandler(void) __attribute__((weak, alias("Default_Handler")));
@@ -230,6 +236,7 @@ void DMA2_Channel7_IRQHandler(void) __attribute__((weak, alias("Default_Handler"
 void DMA2_Channel8_IRQHandler(void) __attribute__((weak, alias("Default_Handler")));
 void CORDIC_IRQHandler(void) __attribute__((weak, alias("Default_Handler")));
 void FMAC_IRQHandler(void) __attribute__((weak, alias("Default_Handler")));
+} // extern "C"
 
 /*tabela de interrupção*/
 const uint32_t vectors[] __attribute__((section(".isr_vector"))) = {

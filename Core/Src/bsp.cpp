@@ -6,16 +6,16 @@
  */
 #include <cstdint>
 #include "main.h"
+#include "bsp.h"
 #include "miros.h"
 #include "qassert.h"
 
 namespace {
 
-/* Frequência do SYSCLK configurada por SystemClock_Config():
- * HSI 16 MHz / PLLM 4 * PLLN 85 / PLLR 2 = 170 MHz.
- * Usada para programar o SysTick em vez de SystemCoreClockUpdate(), que
- * no Renode lê um RCC apenas simulado (stub) e calcula um valor incorreto. */
-constexpr uint32_t SYSCLK_HZ = 170000000U;
+/* bsp::SYSCLK_HZ é usado para programar o SysTick em vez de
+ * SystemCoreClockUpdate(), que no Renode lê um RCC apenas simulado (stub)
+ * e calcula um valor incorreto. */
+using bsp::SYSCLK_HZ;
 
 void SystemClock_Config() {
     RCC_OscInitTypeDef RCC_OscInitStruct = {};

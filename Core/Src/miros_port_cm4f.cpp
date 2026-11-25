@@ -14,6 +14,10 @@
  *           [s0 .. s15 FPSCR reservado]  (só se a thread usou a FPU)
  *
  * O bit 4 do EXC_RETURN indica se o frame é estendido (FPU): 0 = com FPU.
+ *
+ * Restrição: miros_onContextSwitch() (trace) roda dentro do PendSV na MSP;
+ * ela não pode usar a FPU (o contexto da thread que sai já foi salvo, mas
+ * s0-s15 da que entra ainda não foram restaurados pelo hardware).
  */
 
 #include <cstdint>
@@ -98,8 +102,13 @@ extern "C" __attribute__((naked)) void PendSV_Handler(void) {
         "  stmdb    r0!, {r4-r11, lr} \n"   /* salva r4-r11 + EXC_RETURN */
         "  str      r0, [r1]          \n"   /* OS_curr->sp_ = r0         */
 
-        /* OS_curr = OS_next; restaura o contexto da próxima thread */
+        /* hook de trace (C, interrupções desabilitadas). Pode alterar
+         * r0-r3, r12 e lr: o contexto salvo já está na pilha da thread e
+         * lr é recarregado abaixo a partir da pilha da próxima. */
         "1:                           \n"
+        "  bl       miros_onContextSwitch \n"
+
+        /* OS_curr = OS_next; restaura o contexto da próxima thread */
         "  ldr      r1, =OS_next      \n"
         "  ldr      r1, [r1]          \n"
         "  ldr      r2, =OS_curr      \n"

@@ -28,7 +28,17 @@ O kernel é dividido em três camadas. Só o *port* e a BSP conhecem o hardware.
   - `OS_onStartup` programa o SysTick a 100 Hz usando a constante `SYSCLK_HZ` = 170 MHz, e **não** `SystemCoreClockUpdate()`, porque no Renode o RCC é um stub e o valor lido sai errado.
   - `OS_onIdle` (WFI só com `NDEBUG`). `Q_onAssert` grava `Q_assertModule`/`Q_assertLine` e, em Debug, para num laço; com `NDEBUG`, reseta.
 - `Core/Src/stm32g4xx_it.cpp`: handlers de falha, `SysTick_Handler` (→ `HAL_IncTick` + `rtos::OS_tickIsr`) e a **tabela de vetores em C++** (`vectors[]` em `.isr_vector`). A tabela do startup da ST está **comentada de propósito**. Os handlers têm linkage C (`extern "C"` em `stm32g4xx_it.h`).
-- `Core/Src/main.cpp`: demo/validação da Fase 1, com as threads ping/pong (handshake por semáforos), worker (yield), ticker/waiter (delay + semáforo) e fpuA/fpuB (verificação do contexto da FPU).
+- `Core/Src/main.cpp`: demo/validação da Fase 1, com as threads ping/pong (handshake por semáforos), worker (yield), ticker/waiter (delay + semáforo) e fpuA/fpuB (verificação do contexto da FPU). As threads têm nome (`start(handler, stack, "nome")`), usado pelo trace.
+- **Trace (Fase 2): SEGGER SystemView via LPUART1** (`MIROS_TRACE`, ligado por padrão no CMake).
+  - `Core/Inc/miros_trace.h` define os *hooks* que o núcleo chama: criação de thread, ready/not-ready, troca de contexto, entrada e saída de ISR, chamada e retorno de API. Com `MIROS_TRACE=0` todos são funções inline vazias.
+  - `Core/Trace/miros_trace_sysview.cpp` liga esses *hooks* ao SystemView: lista de tarefas, módulo de API "MiROS" (IDs em `trace::Api`) e timestamp em ciclos de CPU calculado pelo SysTick (`uwTick*(LOAD+1)+(LOAD-VAL)`). Por isso o `HAL_IncTick()` **precisa** ser a 1ª instrução do `SysTick_Handler`.
+  - `Core/Trace/sysview_uart.cpp` é o transporte: LPUART1 em PA2/PA3 (AF12), 921 600 baud, um byte por interrupção, protocolo `SEGGER_SYSVIEW_REC`.
+    - A ISR da LPUART **não** é registrada no trace, para não criar realimentação.
+    - Comandos estendidos do host (≥ 128) são retidos até chegar o byte de parâmetro (correção necessária para o `GET_MODULE`).
+  - A troca de contexto é registrada pelo PendSV, que chama `miros_onContextSwitch()` (C, com interrupções desabilitadas). Essa função não pode usar a FPU.
+  - O RTT usa *lock* por PRIMASK, e não BASEPRI, porque o SysTick tem prioridade 0. O buffer do SystemView tem 8 KB.
+  - Fontes da SEGGER (SystemView V4.12.0, RTT V8.58.0, licença tipo BSD) ficam em `ThirdParty/SEGGER/`, sem edição; a configuração do projeto fica em `Core/Trace/`.
+  - A CubeIDE não tem os includes da SEGGER: pela IDE, o projeto compila **sem** trace (os arquivos de `Core/Trace` ficam vazios).
 
 ## Estrutura
 ```
@@ -42,6 +52,10 @@ str-miros-stm32.launch   depuração remota GDB (STM32CubeIDE)
 CMakeLists.txt, CMakePresets.json, gcc-arm-none-eabi.cmake   build CMake/Ninja
 .vscode/   tarefas, depuração e configurações do VS Code
 tests/run-phase1.ps1   teste automatizado da Fase 1 no Renode
+tests/run-phase2.ps1   teste automatizado da Fase 2 (trace) no Renode
+tools/sysview_capture.py   cliente host do protocolo SystemView (captura + decodificação)
+Core/Trace/   integração do trace (SystemView + LPUART1) e configs SEGGER
+ThirdParty/SEGGER/   fontes oficiais SystemView/RTT (não editar)
 build/   saída do build (ignorada pelo .gitignore)
 ```
 
@@ -85,10 +99,21 @@ powershell -ExecutionPolicy Bypass -File tests/run-phase1.ps1 -Preemptive 0
 - **Modo cooperativo:** o período do `ticker` atrasa até ~4% (o `OS_delay` é relativo e espera a thread atual ceder a CPU). É esperado e está tolerado pelo teste.
 - O script gera os builds em `build/test-p0` e `build/test-p1`, com caminhos relativos e sem espaços, que é o que o Renode exige.
 
+Fase 2 (trace): `powershell -ExecutionPolicy Bypass -File tests/run-phase2.ps1 -Seconds 15`
+- Sobe o Renode com a LPUART1 em TCP 19111 e usa `tools/sysview_capture.py` como host. O cliente faz handshake "SV", START, GET_NUMMODULES e GET_MODULE 0, como o SystemView.
+- **Verifica:** nenhum OVERFLOW, as 7 tarefas presentes, o módulo MiROS descrito, o SysTick a ~100 Hz, trocas de contexto, ready/bloqueio e eventos de API.
+- O cliente reenvia o hello a cada 2 s, porque bytes recebidos antes de o alvo ligar a UART são perdidos.
+
+**Ver no SEGGER SystemView** (aplicativo instalado pelo usuário):
+1. Rode o Renode (tarefa "Renode: iniciar emulação" ou o comando manual) e dê `start`.
+2. No SystemView, vá em *Target → Recorder Configuration → IP*, endereço `127.0.0.1`, porta `19111`, e depois em *Start Recording*.
+3. Na placa real (quando houver): recorder **UART**, a porta COM do ST-LINK, a 921 600 baud.
+
 ## Regras e cuidados
 - Não editar `Drivers/`. Não regenerar o código pelo CubeMX (não há `.ioc`, e a geração sobrescreveria a tabela de vetores em C++ e o `startup` modificado).
 - FPU nas threads é permitida: o PendSV salva o contexto estendido. Se alterar o PendSV, rode o teste da Fase 1 (fpuA/fpuB).
-- Folga de pilha medida (Debug -O0): mínimo de 91 palavras livres com pilhas de 128 e 256. As ISRs usam a MSP, não a pilha das threads.
+- Folga de pilha medida (Debug -O0): mínimo de 69 palavras livres com o trace ligado (91 sem), com pilhas de 128 e 256. As ISRs usam a MSP, não a pilha das threads.
+- Nova ISR de aplicação: chame `rtos::trace::isrEnter()`/`isrExit()` nela, para aparecer no trace. Novo evento de API: acrescente-o a `trace::Api`, `API_COUNT` e à string do módulo em `miros_trace_sysview.cpp`.
 - Chamadas bloqueantes (`OS_delay`, `OS_yield`, `Semaphore::wait`) não podem vir de ISR, da idle nem com interrupções desabilitadas. Todas têm `Q_REQUIRE`. `OS_delay(0)` é rejeitado.
 - `Semaphore::signal()` e `tryWait()` podem ser chamados de ISR.
 - Git: repositório local na branch `main`, autor "GuiMarangoni" (configurado só neste repo). **Sem commits ou pushes sem autorização do usuário.** Nunca versionar binários (.elf/.hex/.bin/.o/build/): o enunciado tira 2 pontos.

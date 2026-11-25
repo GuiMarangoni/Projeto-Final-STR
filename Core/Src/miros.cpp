@@ -40,6 +40,7 @@
 #include <cstdint>
 #include "miros.h"
 #include "miros_port.h"
+#include "miros_trace.h"
 #include "qassert.h"
 
 Q_DEFINE_THIS_FILE
@@ -62,7 +63,8 @@ Thread idleThread;
  * interrupções desabilitadas (dentro de port::CriticalSection). */
 class Kernel {
 public:
-    static void add(Thread *t, ThreadHandler handler, std::span<uint32_t> stack);
+    static void add(Thread *t, ThreadHandler handler, std::span<uint32_t> stack,
+                    char const *name);
     static void sched();
     static void tick();
     static void makeReady(Thread *t);
@@ -82,6 +84,10 @@ public:
 
     static Thread *idle() { return &idleThread; }
     static uint32_t ticks() { return tickCtr_; }
+    static uint32_t threadCount() { return threadNum_; }
+    static Thread const *threadAt(uint32_t i) {
+        return (i < threadNum_) ? threads_[i] : nullptr;
+    }
 
 private:
     static uint32_t bit(Thread const *t) { return 1U << (t->id_ - 1U); }
@@ -99,7 +105,8 @@ uint8_t Kernel::threadNum_;
 uint8_t Kernel::lastIdx_;
 volatile uint32_t Kernel::tickCtr_;
 
-void Kernel::add(Thread *t, ThreadHandler handler, std::span<uint32_t> stack) {
+void Kernel::add(Thread *t, ThreadHandler handler, std::span<uint32_t> stack,
+                 char const *name) {
     static_assert(offsetof(Thread, sp_) == 0U,
                   "PendSV_Handler exige sp_ no offset 0 do TCB");
     Q_REQUIRE(threadNum_ < Q_DIM(threads_));
@@ -113,8 +120,10 @@ void Kernel::add(Thread *t, ThreadHandler handler, std::span<uint32_t> stack) {
     t->id_ = threadNum_;
     t->timeout_ = 0U;
     t->nextWaiter_ = nullptr;
+    t->name_ = (name != nullptr) ? name : "";
     threads_[threadNum_] = t;
     ++threadNum_;
+    trace::threadCreate(t);
 
     if (t == &idleThread) {
         t->state_ = ThreadState::Ready;   /* a idle nunca entra no readySet */
@@ -127,6 +136,7 @@ void Kernel::makeReady(Thread *t) {
     t->state_ = ThreadState::Ready;
     if (t != &idleThread) {
         readySet_ |= bit(t);
+        trace::threadReady(t);
     }
 }
 
@@ -134,6 +144,13 @@ void Kernel::makeNotReady(Thread *t, ThreadState newState) {
     Q_REQUIRE(t != &idleThread);
     t->state_ = newState;
     readySet_ &= ~bit(t);
+    trace::threadNotReady(t, newState);
+}
+
+/* Chamada pelo PendSV_Handler (assembly) imediatamente antes de restaurar
+ * o contexto de OS_next, com interrupções desabilitadas. */
+extern "C" void miros_onContextSwitch(void) {
+    trace::contextSwitch(OS_next, OS_next == &idleThread);
 }
 
 /* Escolhe a próxima thread (round-robin entre as prontas; idle se nenhuma)
@@ -189,13 +206,14 @@ void Kernel::tick() {
 }
 
 /* ======================= Thread ======================= */
-void Thread::start(ThreadHandler handler, std::span<uint32_t> stack) {
+void Thread::start(ThreadHandler handler, std::span<uint32_t> stack,
+                   char const *name) {
     Q_REQUIRE(handler != nullptr);
     Q_REQUIRE(stack.size() >= MIN_STACK_WORDS);
     Q_REQUIRE(state_ == ThreadState::Dormant);
 
     port::CriticalSection cs;
-    Kernel::add(this, handler, stack);
+    Kernel::add(this, handler, stack, name);
 }
 
 uint32_t Thread::stackFreeWords() const {
@@ -235,33 +253,43 @@ Thread *Semaphore::dequeue() {
 void Semaphore::wait() {
     Q_REQUIRE(!port::inIsr());
     Q_REQUIRE(port::irqEnabled());
+    trace::apiCall(trace::Api::SemWait, reinterpret_cast<uint32_t>(this));
 
-    port::CriticalSection cs;
-    Thread *curr = OS_curr;
-    Q_REQUIRE(curr != Kernel::idle());
+    {
+        port::CriticalSection cs;
+        Thread *curr = OS_curr;
+        Q_REQUIRE(curr != Kernel::idle());
 
-    if (count_ > 0U) {
-        count_ = count_ - 1U;
-    } else {
-        /* sem crédito: bloqueia (sai do readySet) e entra na fila FIFO.
-         * Quem fizer signal() transfere o crédito diretamente a esta
-         * thread, que retoma a execução após o fim da seção crítica. */
-        enqueue(curr);
-        Kernel::makeNotReady(curr, ThreadState::Blocked);
-        Kernel::sched();
+        if (count_ > 0U) {
+            count_ = count_ - 1U;
+        } else {
+            /* sem crédito: bloqueia (sai do readySet) e entra na fila FIFO.
+             * Quem fizer signal() transfere o crédito diretamente a esta
+             * thread, que retoma a execução após o fim da seção crítica. */
+            enqueue(curr);
+            Kernel::makeNotReady(curr, ThreadState::Blocked);
+            Kernel::sched();
+        }
     }
+    trace::apiReturn(trace::Api::SemWait, 0U);
 }
 
 bool Semaphore::tryWait() {
-    port::CriticalSection cs;
-    if (count_ > 0U) {
-        count_ = count_ - 1U;
-        return true;
+    bool ok = false;
+    {
+        port::CriticalSection cs;
+        if (count_ > 0U) {
+            count_ = count_ - 1U;
+            ok = true;
+        }
     }
-    return false;
+    trace::apiCall(trace::Api::SemTryWait, reinterpret_cast<uint32_t>(this));
+    trace::apiReturn(trace::Api::SemTryWait, ok ? 1U : 0U);
+    return ok;
 }
 
 void Semaphore::signal() {
+    trace::apiCall(trace::Api::SemSignal, reinterpret_cast<uint32_t>(this));
     port::CriticalSection cs;
     Thread *t = dequeue();
     if (t != nullptr) {
@@ -274,11 +302,12 @@ void Semaphore::signal() {
 
 /* ===================== API do kernel ===================== */
 void OS_init(std::span<uint32_t> idleStack) {
+    trace::init();
     idleThread.start([] {
         for (;;) {
             OS_onIdle();
         }
-    }, idleStack);
+    }, idleStack, "idle");
 }
 
 void OS_run() {
@@ -298,20 +327,27 @@ void OS_run() {
 void OS_yield() {
     Q_REQUIRE(!port::inIsr());
     Q_REQUIRE(port::irqEnabled());
-    port::CriticalSection cs;
-    Kernel::sched();  /* round-robin: passa a vez à próxima pronta */
+    trace::apiCall(trace::Api::Yield, 0U);
+    {
+        port::CriticalSection cs;
+        Kernel::sched();  /* round-robin: passa a vez à próxima pronta */
+    }
+    trace::apiReturn(trace::Api::Yield, 0U);
 }
 
 void OS_delay(uint32_t ticks) {
     Q_REQUIRE(ticks > 0U);          /* 0 bloquearia a thread para sempre */
     Q_REQUIRE(!port::inIsr());
     Q_REQUIRE(port::irqEnabled());
-
-    port::CriticalSection cs;
-    Thread *curr = OS_curr;
-    Q_REQUIRE(curr != Kernel::idle());
-    Kernel::delay(curr, ticks);
-    Kernel::sched();
+    trace::apiCall(trace::Api::Delay, ticks);
+    {
+        port::CriticalSection cs;
+        Thread *curr = OS_curr;
+        Q_REQUIRE(curr != Kernel::idle());
+        Kernel::delay(curr, ticks);
+        Kernel::sched();
+    }
+    trace::apiReturn(trace::Api::Delay, 0U);
 }
 
 Thread const *OS_currentThread() {
@@ -320,6 +356,14 @@ Thread const *OS_currentThread() {
 
 uint32_t OS_getTicks() {
     return Kernel::ticks();
+}
+
+uint32_t OS_threadCount() {
+    return Kernel::threadCount();
+}
+
+Thread const *OS_threadAt(uint32_t i) {
+    return Kernel::threadAt(i);
 }
 
 void OS_tickIsr() {

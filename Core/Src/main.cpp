@@ -174,13 +174,13 @@ void fpuMain() {
 int main() {
     rtos::OS_init(idleStack);
 
-    ping.start(&pingMain, pingStack);
-    pong.start(&pongMain, pongStack);
-    worker.start(&workerMain, workerStack);
-    ticker.start(&tickerMain, tickerStack);
-    waiter.start(&waiterMain, waiterStack);
-    fpuA.start(&fpuMain<0U>, fpuAStack);
-    fpuB.start(&fpuMain<1U>, fpuBStack);
+    ping.start(&pingMain, pingStack, "ping");
+    pong.start(&pongMain, pongStack, "pong");
+    worker.start(&workerMain, workerStack, "worker");
+    ticker.start(&tickerMain, tickerStack, "ticker");
+    waiter.start(&waiterMain, waiterStack, "waiter");
+    fpuA.start(&fpuMain<0U>, fpuAStack, "fpuA");
+    fpuB.start(&fpuMain<1U>, fpuBStack, "fpuB");
 
     rtos::OS_run();   /* não retorna */
 }

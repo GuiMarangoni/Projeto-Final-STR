@@ -66,9 +66,9 @@ Set-Content "$bd/phase1-test.resc" $resc -Encoding ascii
 # ---------- execução no Renode ----------
 Write-Host "== Renode: $Seconds s simulados"
 $out = "$bd/renode-out.txt"
-$args = @('--disable-gui', '--plain', '--console', '-e',
+$renodeArgs = @('--disable-gui', '--plain', '--console', '-e',
           "`"`$binpath=@$elf; include @str-renode.resc; include @$bd/phase1-test.resc`"")
-$p = Start-Process -FilePath $Renode -WorkingDirectory $root -ArgumentList $args `
+$p = Start-Process -FilePath $Renode -WorkingDirectory $root -ArgumentList $renodeArgs `
         -RedirectStandardOutput $out -RedirectStandardError "$bd/renode-err.txt" -NoNewWindow -PassThru
 if (-not $p.WaitForExit(300000)) { $p.Kill(); throw "Renode não terminou em 300 s" }
 

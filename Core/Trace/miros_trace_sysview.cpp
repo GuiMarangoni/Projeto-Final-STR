@@ -1,0 +1,156 @@
+/*
+ * miros_trace_sysview.cpp — implementação dos hooks de trace do kernel
+ * com SEGGER SystemView (target sources V4.12.0).
+ *
+ * Mapeamento kernel -> SystemView:
+ *   Thread::start           -> OnTaskCreate (+ lista de tarefas no START)
+ *   thread fica Ready        -> OnTaskStartReady
+ *   thread Delayed/Blocked   -> OnTaskStopReady (causa 1 = delay, 2 = semáforo)
+ *   PendSV (troca efetiva)   -> OnTaskStartExec / OnIdle
+ *   SysTick_Handler          -> RecordEnterISR / RecordExitISR[ToScheduler]
+ *   API (yield, delay, sem)  -> eventos do módulo "MiROS" (chamada + retorno)
+ *
+ * Timestamp: ciclos de CPU (170 MHz) = uwTick * (LOAD + 1) + (LOAD - VAL).
+ */
+#include "miros_trace.h"   /* define MIROS_TRACE (0 se não definido) */
+
+/* Só compila com MIROS_TRACE=1 (build CMake). */
+#if MIROS_TRACE
+
+#include <cstdint>
+#include "stm32g4xx.h"     /* CMSIS + HAL (uwTick) */
+#include "bsp.h"
+#include "miros.h"
+#include "sysview_uart.h"
+#include "SEGGER_SYSVIEW.h"
+
+namespace rtos::trace {
+
+namespace {
+
+/* Causas de OnTaskStopReady (exibidas pelo SystemView) */
+constexpr unsigned CAUSE_DELAY     = 1U;
+constexpr unsigned CAUSE_SEMAPHORE = 2U;
+
+/* Descrição do módulo de API: "<id> <nome> <parâmetros>" para cada evento.
+ * Os IDs seguem trace::Api. */
+SEGGER_SYSVIEW_MODULE apiModule = {
+    "M=MiROS, 0 OS_yield, 1 OS_delay ticks=%u, 2 Sem_wait sem=%x, "
+    "3 Sem_signal sem=%x, 4 Sem_tryWait sem=%x",
+    API_COUNT,  /* NumEvents   */
+    0U,         /* EventOffset (atribuído pelo SystemView) */
+    nullptr,    /* pfSendModuleDesc */
+    nullptr     /* pNext */
+};
+
+inline U32 taskId(Thread const *t) {
+    return reinterpret_cast<U32>(t);
+}
+
+/* Tempo do sistema em microssegundos (tick do kernel = 10 ms). */
+U64 getTimeUs() {
+    return static_cast<U64>(uwTick) * (1000000U / TICKS_PER_SEC);
+}
+
+/* Envia nome, pilha e "prioridade" (id) de cada thread (exceto a idle,
+ * que o SystemView representa pelo evento OnIdle). */
+void sendTaskList() {
+    uint32_t const n = OS_threadCount();
+    for (uint32_t i = 1U; i < n; ++i) {
+        Thread const *t = OS_threadAt(i);
+        auto const stk = t->stack();
+        SEGGER_SYSVIEW_TASKINFO info{};
+        info.TaskID     = taskId(t);
+        info.sName      = t->name();
+        info.Prio       = t->id();
+        info.StackBase  = reinterpret_cast<U32>(stk.data());
+        info.StackSize  = static_cast<U32>(stk.size_bytes());
+        info.StackUsage = static_cast<U32>((stk.size() - t->stackFreeWords()) * 4U);
+        SEGGER_SYSVIEW_SendTaskInfo(&info);
+    }
+}
+
+void sendSysDesc() {
+    SEGGER_SYSVIEW_SendSysDesc("N=MiROS STR,D=STM32G474RE,O=MiROS,C=Cortex-M4F");
+    SEGGER_SYSVIEW_SendSysDesc("I#15=SysTick");
+}
+
+SEGGER_SYSVIEW_OS_API const osApi = { &getTimeUs, &sendTaskList };
+
+} // namespace
+
+void init() {
+    SEGGER_SYSVIEW_Init(bsp::SYSCLK_HZ, bsp::SYSCLK_HZ, &osApi, &sendSysDesc);
+    SEGGER_SYSVIEW_SetRAMBase(SRAM1_BASE);
+    SEGGER_SYSVIEW_RegisterModule(&apiModule);
+    sysview_uart::init();
+}
+
+void threadCreate(Thread const *t) {
+    SEGGER_SYSVIEW_OnTaskCreate(taskId(t));
+}
+
+void threadReady(Thread const *t) {
+    SEGGER_SYSVIEW_OnTaskStartReady(taskId(t));
+}
+
+void threadNotReady(Thread const *t, ThreadState why) {
+    SEGGER_SYSVIEW_OnTaskStopReady(taskId(t),
+        (why == ThreadState::Delayed) ? CAUSE_DELAY : CAUSE_SEMAPHORE);
+}
+
+void contextSwitch(Thread const *next, bool isIdle) {
+    if (isIdle) {
+        SEGGER_SYSVIEW_OnIdle();
+    } else {
+        SEGGER_SYSVIEW_OnTaskStartExec(taskId(next));
+    }
+}
+
+void isrEnter() {
+    SEGGER_SYSVIEW_RecordEnterISR();
+}
+
+void isrExit() {
+    if ((SCB->ICSR & SCB_ICSR_PENDSVSET_Msk) != 0U) {
+        SEGGER_SYSVIEW_RecordExitISRToScheduler();  /* vai trocar de thread */
+    } else {
+        SEGGER_SYSVIEW_RecordExitISR();
+    }
+}
+
+void apiCall(Api id, uint32_t param) {
+    U32 const evt = apiModule.EventOffset + static_cast<U32>(id);
+    if (id == Api::Yield) {
+        SEGGER_SYSVIEW_RecordVoid(evt);
+    } else {
+        SEGGER_SYSVIEW_RecordU32(evt, param);
+    }
+}
+
+void apiReturn(Api id, uint32_t result) {
+    SEGGER_SYSVIEW_RecordEndCallU32(apiModule.EventOffset + static_cast<U32>(id),
+                                    result);
+}
+
+} // namespace rtos::trace
+
+/* Timestamp em ciclos de CPU a partir do SysTick (decrescente, recarga
+ * LOAD). uwTick (HAL) é incrementado no início do SysTick_Handler; se a
+ * interrupção do SysTick estiver pendente (ainda não atendida), conta-se a
+ * volta extra e relê-se VAL. */
+extern "C" U32 SEGGER_SYSVIEW_X_GetTimestamp(void) {
+    uint32_t const primask = __get_PRIMASK();
+    __disable_irq();
+    uint32_t wraps = uwTick;
+    uint32_t val = SysTick->VAL;
+    if ((SCB->ICSR & SCB_ICSR_PENDSTSET_Msk) != 0U) {
+        val = SysTick->VAL;
+        ++wraps;
+    }
+    __set_PRIMASK(primask);
+    uint32_t const load = SysTick->LOAD;
+    return wraps * (load + 1U) + (load - val);
+}
+
+#endif /* MIROS_TRACE */

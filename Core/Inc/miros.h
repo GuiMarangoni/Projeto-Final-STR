@@ -51,11 +51,15 @@ public:
     Thread(Thread const &) = delete;
     Thread &operator=(Thread const &) = delete;
 
-    /* Prepara o frame inicial na pilha e registra a thread como pronta. */
-    void start(ThreadHandler handler, std::span<uint32_t> stack);
+    /* Prepara o frame inicial na pilha e registra a thread como pronta.
+     * 'name' aparece no trace (SystemView). */
+    void start(ThreadHandler handler, std::span<uint32_t> stack,
+               char const *name = "thread");
 
     ThreadState state() const { return state_; }
     uint8_t     id() const    { return id_; }
+    char const *name() const  { return name_; }
+    std::span<uint32_t const> stack() const { return stack_; }
 
     /* Palavras da pilha nunca usadas (marca d'água do padrão 0xDEADBEEF). */
     uint32_t stackFreeWords() const;
@@ -68,6 +72,7 @@ private:
     uint32_t timeout_ = 0U;              /* contador de OS_delay() */
     std::span<uint32_t> stack_{};        /* região de pilha da thread */
     Thread *nextWaiter_ = nullptr;       /* encadeamento na fila do semáforo */
+    char const *name_ = "";
     ThreadState state_ = ThreadState::Dormant;
     uint8_t id_ = 0U;                    /* índice na tabela do kernel (0 = idle) */
 };
@@ -116,6 +121,8 @@ void OS_yield();                      /* cede a CPU voluntariamente */
 void OS_delay(uint32_t ticks);        /* bloqueia por 'ticks' (> 0) */
 Thread const *OS_currentThread();
 uint32_t OS_getTicks();               /* ticks desde OS_run() */
+uint32_t OS_threadCount();            /* threads registradas (inclui a idle) */
+Thread const *OS_threadAt(uint32_t i);/* i = 0 é a idle */
 
 /* Rotina genérica do tick do sistema: deve ser chamada pela ISR do
  * temporizador da plataforma (no STM32: SysTick_Handler). */
