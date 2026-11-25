@@ -1,0 +1,14 @@
+{
+  "cmake.cmakePath": "C:/msys64/ucrt64/bin/cmake.exe",
+  "cmake.useCMakePresets": "always",
+  "cmake.configureOnOpen": true,
+  "C_Cpp.default.compileCommands": "${workspaceFolder}/build/debug/compile_commands.json",
+  "C_Cpp.default.configurationProvider": "ms-vscode.cmake-tools",
+  "files.associations": {
+    "*.repl": "yaml",
+    "*.resc": "plaintext"
+  },
+  "files.exclude": {
+    "**/*.su": true
+  }
+}

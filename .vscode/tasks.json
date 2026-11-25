@@ -1,0 +1,39 @@
+{
+  "version": "2.0.0",
+  "options": {
+    "env": { "PATH": "C:/msys64/ucrt64/bin;${env:PATH}" }
+  },
+  "tasks": [
+    {
+      "label": "Build (Debug)",
+      "type": "shell",
+      "command": "cmake --preset debug; if ($?) { cmake --build --preset debug }",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": ["$gcc"]
+    },
+    {
+      "label": "Clean",
+      "type": "shell",
+      "command": "cmake --build --preset debug --target clean",
+      "problemMatcher": []
+    },
+    {
+      "label": "Renode: iniciar emulação",
+      "detail": "Renode 1.17: carrega build/debug/str-miros-stm32.elf e abre o GDB server na porta 3333 (caminhos relativos: o Renode não aceita espaços em caminhos)",
+      "type": "shell",
+      "options": { "cwd": "${workspaceFolder}" },
+      "command": "& 'C:/Users/maran/AppData/Local/Programs/renode-1.17.0/renode_1.17.0-portable/renode.exe' --console -e '$binpath=@build/debug/str-miros-stm32.elf; include @str-renode.resc'",
+      "isBackground": true,
+      "dependsOn": "Build (Debug)",
+      "problemMatcher": {
+        "owner": "renode",
+        "pattern": { "regexp": "^__never_matches__$" },
+        "background": {
+          "activesBegin": ".",
+          "beginsPattern": ".",
+          "endsPattern": "GDB server with all CPUs started on port"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,86 @@
+# Build CMake equivalente à configuração "Debug" do STM32CubeIDE (.cproject).
+# O .cproject continua válido; este arquivo apenas permite compilar fora da IDE.
+cmake_minimum_required(VERSION 3.22)
+
+project(str-miros-stm32 LANGUAGES C CXX ASM)
+
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Debug)
+endif()
+
+set(CMAKE_C_STANDARD 11)          # .cproject: isoc11
+set(CMAKE_C_EXTENSIONS OFF)
+set(CMAKE_CXX_STANDARD 20)        # .cproject: isocpp20
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# Nome do ELF esperado por str-renode.resc e str-miros-stm32.launch
+set(TARGET_NAME str-miros-stm32)
+
+# ---- Flags de CPU (Cortex-M4F, FPU fpv4-sp-d16, ABI hard) ----
+set(MCU_FLAGS -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard)
+
+# ---- Fontes (mesmas pastas do .cproject: Core e Drivers) ----
+file(GLOB APP_SOURCES CONFIGURE_DEPENDS
+    ${CMAKE_SOURCE_DIR}/Core/Src/*.c
+    ${CMAKE_SOURCE_DIR}/Core/Src/*.cpp
+    ${CMAKE_SOURCE_DIR}/Core/Startup/*.s
+)
+file(GLOB HAL_SOURCES CONFIGURE_DEPENDS
+    ${CMAKE_SOURCE_DIR}/Drivers/STM32G4xx_HAL_Driver/Src/*.c
+)
+
+add_executable(${TARGET_NAME} ${APP_SOURCES} ${HAL_SOURCES})
+set_target_properties(${TARGET_NAME} PROPERTIES SUFFIX ".elf")
+
+target_include_directories(${TARGET_NAME} PRIVATE
+    ${CMAKE_SOURCE_DIR}/Core/Inc
+    ${CMAKE_SOURCE_DIR}/Drivers/STM32G4xx_HAL_Driver/Inc
+    ${CMAKE_SOURCE_DIR}/Drivers/STM32G4xx_HAL_Driver/Inc/Legacy
+    ${CMAKE_SOURCE_DIR}/Drivers/CMSIS/Device/ST/STM32G4xx/Include
+    ${CMAKE_SOURCE_DIR}/Drivers/CMSIS/Include
+)
+
+target_compile_definitions(${TARGET_NAME} PRIVATE
+    USE_HAL_DRIVER
+    STM32G474xx
+    $<$<CONFIG:Debug>:DEBUG>
+)
+
+target_compile_options(${TARGET_NAME} PRIVATE
+    ${MCU_FLAGS}
+    -ffunction-sections -fdata-sections
+    -Wall
+    -fstack-usage
+    $<$<CONFIG:Debug>:-O0 -g3>
+    $<$<CONFIG:Release>:-Os>
+    $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti -fno-use-cxa-atexit>
+    $<$<COMPILE_LANGUAGE:ASM>:-x assembler-with-cpp>
+    --specs=nano.specs
+)
+
+target_link_options(${TARGET_NAME} PRIVATE
+    ${MCU_FLAGS}
+    -T${CMAKE_SOURCE_DIR}/STM32G474RETX_FLASH.ld
+    --specs=nosys.specs
+    --specs=nano.specs
+    -static
+    -Wl,-Map=${TARGET_NAME}.map
+    -Wl,--gc-sections
+    -Wl,--print-memory-usage
+)
+
+target_link_libraries(${TARGET_NAME} PRIVATE
+    -Wl,--start-group c m stdc++ supc++ -Wl,--end-group
+)
+
+set_property(TARGET ${TARGET_NAME} APPEND PROPERTY
+    LINK_DEPENDS ${CMAKE_SOURCE_DIR}/STM32G474RETX_FLASH.ld)
+
+# ---- Pós-build: .hex, .bin e tamanho ----
+add_custom_command(TARGET ${TARGET_NAME} POST_BUILD
+    COMMAND ${CMAKE_OBJCOPY} -O ihex   $<TARGET_FILE:${TARGET_NAME}> ${TARGET_NAME}.hex
+    COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${TARGET_NAME}> ${TARGET_NAME}.bin
+    COMMAND ${CMAKE_SIZE} $<TARGET_FILE:${TARGET_NAME}>
+    COMMENT "Gerando ${TARGET_NAME}.hex/.bin"
+)
