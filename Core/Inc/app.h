@@ -7,6 +7,7 @@
  *   3 = Fase 3 (produtor/consumidor com buffer circular)
  *   4 = Fase 4 (tarefas periódicas + EDF/RM)
  *   5 = Fase 5 (inversão de prioridade; MIROS_PIP = 1 mutex PIP, 0 semáforo)  [padrão]
+ *   6 = teste de herança transitiva / mutexes aninhados (cadeia H -> M -> L)
  * Cada app_phase<n>.cpp só gera código quando MIROS_APP == n, então o
  * projeto também compila pela CubeIDE (que compila todo o Core/).
  */

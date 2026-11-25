@@ -1,6 +1,6 @@
 # PROJECT_STATUS — str-miros-stm32
 
-_Última atualização: 25/11/2026 (Fase 5 implementada e validada no Renode; ainda não commitada)_
+_Última atualização: 25/11/2026 (Fase 5 commitada; teste de herança transitiva adicionado, ainda não commitado)_
 
 ## Estado atual
 - **Fase 1** commitada (`1e9dfdd`): o TCB virou classe, há `yield()`, um semáforo com fila FIFO e um PendSV `extern "C"`/`naked` com suporte a FPU (threads na PSP), com o kernel dividido em núcleo, *port* e BSP.
@@ -30,7 +30,7 @@ Projeto: kernel determinístico em **C++20** para o STM32G474RE, evoluindo o MiR
 | 2 (20%) | Trace SystemView/Trace Compass via memória, ITM ou UART; eventos de troca de contexto, ISRs, semáforos e API; linha do tempo contínua | **Feito** (SystemView via LPUART1), verificado no Renode com host próprio. **Falta** conferir no aplicativo SystemView e na placa |
 | 3 (15%) | Produtor/consumidor em FIFO circular com semáforos (mutex + cheio + vazio), bloqueio passivo | **Feito** (`BoundedFifo`, `app_phase3.cpp`), verificado no Renode, inclusive pelo trace com os semáforos nomeados. Placa não testada |
 | 4 (20%) | Escalonador EDF + tarefa periódica *run-to-completion*, sem alocação dinâmica, base de tempo por software, portátil | **Feito**: EDF (+ RM para comparação), `PeriodicTask`, fila de temporizadores, `SoftTimer`. O núcleo não usa nenhum registrador do STM32 (só `OS_tickIsr` + relógio do *port*); o ELF não tem funções de *heap*. Verificado no Renode |
-| 5 (20%) | PIP (herança de deadline no EDF); trace sem e com protocolo (3 tarefas) | **Feito**: `rtos::Mutex` (PIP) e `app_phase5.cpp`, nas duas condições, verificado no Renode pelas métricas e pelo trace. Herança transitiva e mutexes aninhados estão implementados, mas **não exercitados** por teste |
+| 5 (20%) | PIP (herança de deadline no EDF); trace sem e com protocolo (3 tarefas) | **Feito**: `rtos::Mutex` (PIP) e `app_phase5.cpp`, nas duas condições, verificado no Renode pelas métricas e pelo trace. A herança **transitiva** e os mutexes **aninhados** foram verificados por `app_phase6` / `run-pip-chain.ps1` |
 | Entrega | Git sem binários, README técnico, slides, declaração de uso de IA generativa | Git: **feito** (local, `main`). README e slides: **faltam** |
 
 ## Decisões de projeto (25/11/2026)
@@ -64,7 +64,8 @@ Projeto: kernel determinístico em **C++20** para o STM32G474RE, evoluindo o MiR
 | `PeriodicTask` (ativação absoluta, deadline, estatísticas) | miros.h/.cpp | Implementada, verificada |
 | Tempo de CPU por thread (`cpuCycles`, `OS_getCycles`) | miros.cpp, miros_port.h | Implementado, verificado (CPU medida = C/T) |
 | Demo de tarefas periódicas (τ1..τ3, U = 96,25%) | Core/App/app_phase4.cpp | Implementada, verificada com EDF e RM |
-| `rtos::Mutex` com PIP (urgência efetiva, fila por urgência, entrega direta, restauração) | miros.h/.cpp | Implementado, verificado no cenário de 3 tarefas. A herança **transitiva** e os mutexes **aninhados** não foram exercitados |
+| `rtos::Mutex` com PIP (urgência efetiva, fila por urgência, entrega direta, restauração) | miros.h/.cpp | Implementado, verificado no cenário de 3 tarefas e na cadeia transitiva com mutexes aninhados |
+| Teste de PIP em cadeia (H → B → M → A → L + interferente) | Core/App/app_phase6.cpp, tests/run-pip-chain.ps1 | Implementado, verificado, com teste negativo |
 | Demo de inversão de prioridade (H/M/L), sem e com PIP | Core/App/app_phase5.cpp | Implementada, verificada |
 
 ## Problemas conhecidos
@@ -100,6 +101,12 @@ Projeto: kernel determinístico em **C++20** para o STM32G474RE, evoluindo o MiR
   - 1530 ISRs do SysTick (100,0/s) e 10 015 trocas de contexto, com ready e bloqueio balanceados (4151/4151).
   - Eventos de API: yield 4258, delay 150, wait 3924, signal 3924.
   - As 7 tarefas aparecem pelo nome, e o módulo "MiROS" é descrito.
+- **PIP em cadeia — `tests/run-pip-chain.ps1`** (10 s simulados, 10 períodos): 13/13.
+  - L herdou o deadline de M em 10 de 10 períodos e, **transitivamente, o de H** em 10 de 10.
+  - L restaurou a base ao soltar A em 10 de 10.
+  - **M continuou herdando de H depois de soltar A** (ainda segurava B) em 10 de 10, e restaurou a base ao soltar B em 10 de 10.
+  - X nunca começou com H bloqueada; H teve resposta máxima de 53,4 ms (≤ 100 ms) e nenhuma tarefa perdeu deadline.
+  - **Teste negativo:** sem `propagateInheritance` no `Mutex::lock()`, a herança transitiva caiu para 0/10, X interferiu em 10/10 e H perdeu 10/10 deadlines (resposta de 153,4 ms). O código foi restaurado (sem diferença em relação ao commit `64077b3`) e retestado.
 - **Fase 5 — `tests/run-phase5.ps1`** (10 s simulados): sem PIP 11/11 e com PIP 12/12.
 
   | | Bloqueio máx. de H | H: perdas / resp.máx | M começou com H bloqueada | L herdou na SC |
@@ -144,11 +151,11 @@ GNU Arm toolchain (MSYS2 ucrt64, GCC 16.1), CMake + Ninja, gdb-multiarch, Renode
 - 25/11/2026: **Fase 2** commitada (`5d61cf8`).
 - 25/11/2026: **Fase 3** commitada (`f90ff1f`).
 - 25/11/2026: **Fase 4** commitada (`b72c997`).
-- 25/11/2026: **Fase 5** (ver CHANGELOG): `rtos::Mutex` com PIP, demo de inversão de prioridade, testes.
+- 25/11/2026: **Fase 5** commitada (`64077b3`).
+- 25/11/2026: teste de herança transitiva e de mutexes aninhados (`app_phase6`, `run-pip-chain.ps1`).
 
 ## Próximas tarefas recomendadas
-1. Commit da Fase 5 (com autorização).
+1. Commit do teste de herança transitiva (com autorização).
 2. Instalar o SEGGER SystemView e conferir as linhas do tempo ao vivo (recorder IP 127.0.0.1:19111). Capturar as imagens para o README e os slides: app 4 (EDF × RM) e app 5 (sem e com PIP).
-3. Testar a herança transitiva e os mutexes aninhados (cenário com cadeia H → M → L).
-4. README técnico (arquitetura, diagramas de pilha/contexto, herança, temporização, análise do trace) e declaração de uso de IA generativa.
+3. README técnico (arquitetura, diagramas de pilha/contexto, herança, temporização, análise do trace) e declaração de uso de IA generativa.
 5. Slides da apresentação; conseguir a placa NUCLEO-G474RE para a validação física e a demonstração.

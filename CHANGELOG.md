@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## 2026-11-25 — Teste de herança transitiva (PIP em cadeia)
+### Adicionado
+- `Core/App/app_phase6.cpp` (`MIROS_APP=6`): cadeia H → B → M → A → L com o interferente X; verifica a herança direta e a transitiva, a restauração em cada `unlock` e a herança mantida enquanto um mutex aninhado continua retido.
+- `tests/run-pip-chain.ps1`: 13 verificações; teste negativo documentado (sem `propagateInheritance`, falha).
+
+### Alterado
+- `Core/Inc/app.h` e `CMakeLists.txt`: documentam a app 6.
+- Nenhuma alteração no kernel (`miros.cpp` idêntico ao commit `64077b3`).
+
 ## 2026-11-25 — Fase 5: protocolo de herança de prioridade (PIP)
 ### Adicionado
 - `rtos::Mutex`: PIP integrado ao kernel. No EDF, a herança é de deadline (no RM, de período), transitiva pela cadeia de donos, com fila de espera ordenada por urgência, entrega direta no `unlock` e restauração considerando os mutexes que a thread ainda detém. Também há `tryLock()`.

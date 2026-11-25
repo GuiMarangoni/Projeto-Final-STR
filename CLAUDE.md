@@ -54,6 +54,7 @@ O kernel é dividido em três camadas. Só o *port* e a BSP conhecem o hardware.
     - **M** tem D = 300 ms e fase de 20 ms: 150 ms de CPU, sem usar o recurso.
     - `MIROS_PIP=1` usa um `rtos::Mutex`; `MIROS_PIP=0` usa um semáforo binário (`Semaphore{1,1}`), a condição "sem protocolo" do enunciado.
     - Resultado esperado: sem PIP, H fica bloqueada cerca de 200 ms e perde o deadline em todo período; com PIP, o bloqueio cai para cerca de 50 ms e nenhum deadline é perdido.
+  - `app_phase6.cpp`: teste da herança **transitiva** e de mutexes **aninhados**, numa cadeia H → B → M → A → L, com um interferente X. Verifica a cada período a herança direta e a transitiva, a restauração de L, que M continua herdando de H depois de soltar A (ainda segura B), a restauração de M e que X não interfere.
   - `app_phase4.cpp`: τ1 (50/25 ms), τ2 (80/35 ms) e τ3 (200/5 ms), com U = 96,25%. A carga é simulada consumindo exatamente C de CPU **da própria thread** (`burnUs` com `cpuCycles`). Há também uma thread comum `background` e uma `reporter`, acordada a cada 1 s por um `SoftTimer` via semáforo, que publica a utilização medida (`taskResult[]`). O EDF não perde deadlines; o RM perde em τ2 (R2 = 85 ms > 80 ms). Cada arquivo só gera código quando `MIROS_APP == N`, o que permite compilar pela CubeIDE.
   - `app_phase1.cpp`: ping/pong (handshake por semáforos), worker (yield), ticker/waiter (delay + semáforo) e fpuA/fpuB (contexto da FPU).
   - `app_phase3.cpp`: produtor/consumidor, com 2 produtores, 2 consumidores e um supervisor que alterna a cada 2 s entre buffer cheio (produtores bloqueados) e buffer vazio (consumidores bloqueados). Cada item = (produtor+1)<<28 | sequência. A demo verifica ordem FIFO por produtor, integridade e conservação.
@@ -88,6 +89,7 @@ tests/run-phase2.ps1   teste automatizado da Fase 2 (trace) no Renode (-App 1 ou
 tests/run-phase3.ps1   teste automatizado da Fase 3 (produtor/consumidor) no Renode
 tests/run-phase4.ps1   teste automatizado da Fase 4 (EDF e RM) no Renode
 tests/run-phase5.ps1   teste automatizado da Fase 5 (sem e com PIP) no Renode
+tests/run-pip-chain.ps1   teste da herança transitiva / mutexes aninhados (MIROS_APP=6)
 tools/sysview_capture.py   cliente host do protocolo SystemView (captura + decodificação)
 Core/Trace/   integração do trace (SystemView + LPUART1) e configs SEGGER
 ThirdParty/SEGGER/   fontes oficiais SystemView/RTT (não editar)
@@ -146,6 +148,9 @@ Fase 4: `powershell -ExecutionPolicy Bypass -File tests/run-phase4.ps1 -Seconds 
 Fase 5: `powershell -ExecutionPolicy Bypass -File tests/run-phase5.ps1 -Seconds 10 [-Mode NoPIP|PIP|Both]`
 - **Sem PIP (11 verificações):** M começa com H bloqueada em todo período, o bloqueio de H passa de 60 ms (fica em cerca de 200 ms), H perde todos os deadlines e não há herança.
 - **Com PIP (12 verificações):** L herda a urgência de H na seção crítica, M nunca começa com H bloqueada, o bloqueio de H fica em no máximo 60 ms e nenhuma tarefa perde deadline.
+
+PIP em cadeia: `powershell -ExecutionPolicy Bypass -File tests/run-pip-chain.ps1 -Seconds 10` (13 verificações).
+- **Sensibilidade comprovada:** sem a chamada `propagateInheritance` no `Mutex::lock()`, o teste acusa 0/10 heranças transitivas, interferência de X e H perdendo o deadline (resposta de 153 ms).
 
 Fase 2 (trace): `powershell -ExecutionPolicy Bypass -File tests/run-phase2.ps1 -Seconds 15 [-App 1|3|4|5] [-Pip 0|1]`.
 - Com a app 4: verifica também a ausência de `DEADLINE_MISS` e cerca de 37,5 jobs/s.

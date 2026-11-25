@@ -28,8 +28,8 @@ file(GLOB APP_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_SOURCE_DIR}/Core/Startup/*.s
 )
 
-# Aplicação de demonstração (Core/App/app_phase<N>.cpp): 1, 3, 4 ou 5
-set(MIROS_APP 5 CACHE STRING "Aplicação de demonstração (1, 3, 4 ou 5)")
+# Aplicação de demonstração (Core/App/app_phase<N>.cpp): 1, 3, 4, 5 ou 6 (teste PIP em cadeia)
+set(MIROS_APP 5 CACHE STRING "Aplicação de demonstração (1, 3, 4, 5 ou 6)")
 
 # Fase 5: recurso protegido por Mutex com PIP (1) ou semáforo binário (0)
 set(MIROS_PIP 1 CACHE STRING "App 5: 1 = Mutex com herança de prioridade, 0 = semáforo binário")
