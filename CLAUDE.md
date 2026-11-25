@@ -10,14 +10,25 @@ Projeto final da disciplina de Sistemas de Tempo Real (UFSC): port em C++ do **M
 - STM32G4 HAL (só os módulos GPIO, EXTI, DMA, RCC, FLASH, PWR, CORTEX habilitados em `stm32g4xx_hal_conf.h`)
 - Renode **1.17.0** (`str-renode.resc` + `nucleog474re-1.17.repl`), servidor GDB na porta 3333. O `nucleog474re.repl` antigo serve para o Renode 1.16.
 
-## Arquitetura
-- `Core/Src/miros.cpp` — kernel (namespace `rtos`): TCB `OSThread`, `OS_init`, `OS_sched` (**round-robin** entre threads prontas, bitmask `OS_readySet`), `OS_tick` (timeouts), `OS_delay`, `OSThread_start` (monta o frame inicial de exceção na pilha), `PendSV_Handler` em assembly *naked* (troca de contexto r4–r11). Também contém os callbacks da "BSP": `SystemClock_Config` (liga o clock do PWR e configura HSI→PLL 170 MHz), `OS_onStartup` (SysTick a `TICKS_PER_SEC` = 100 Hz, calculado a partir da constante `SYSCLK_HZ` = 170 MHz e **não** de `SystemCoreClockUpdate()`, porque no Renode o RCC é um stub e o valor lido sai errado), `OS_onIdle`, `Q_onAssert` (reset).
-- `Core/Inc/miros.h` — API do kernel.
-- `Core/Src/main.cpp` — aplicação: 3 threads (`blinky1..3`) que incrementam `conta0..2` e chamam `OS_delay` com períodos de 750 ms, 330 ms e 600 ms; pilhas de 40 palavras.
-- `Core/Src/stm32g4xx_it.cpp` — handlers de exceção, `SysTick_Handler` (→ `HAL_IncTick`, `OS_tick`, `OS_sched`) e a **tabela de vetores em C++** (`vectors[]` na seção `.isr_vector`). A tabela do `startup_stm32g474retx.s` está **comentada de propósito**; a de C++ é a usada.
-- Os handlers têm **linkage C++** (o `extern "C"` de `stm32g4xx_it.h` está comentado). Isso funciona porque a tabela de vetores é montada em C++. Não reative `extern "C"` sem também ajustar `PendSV_Handler` em `miros.cpp`.
-- O assembly do PendSV referencia símbolos *mangled* (`_ZN4rtos7OS_currE`, `_ZN4rtos7OS_nextE`). Renomear `OS_curr`/`OS_next` ou o namespace quebra a troca de contexto.
-- Todas as threads e ISRs usam **MSP** (não há troca para PSP); as ISRs empilham na pilha da thread interrompida.
+## Arquitetura (a partir da Fase 1)
+O kernel é dividido em três camadas. Só o *port* e a BSP conhecem o hardware.
+- **Núcleo portátil:** `Core/Inc/miros.h` + `Core/Src/miros.cpp`, no namespace `rtos`.
+  - `class Thread` é o TCB. `sp_` **precisa** ser o primeiro membro (o PendSV usa o offset 0, garantido por `static_assert`). Estados em `enum class ThreadState`: Dormant, Ready, Running, Delayed, Blocked.
+  - `class Semaphore` é um contador com fila FIFO intrusiva, encadeada pelo próprio TCB (`nextWaiter_`). `wait()` bloqueia sem espera ativa; `signal()` transfere o crédito direto à primeira thread da fila.
+  - `class Kernel` (interna ao `.cpp`) guarda a tabela de threads, a bitmask `readySet_` e o escalonador **round-robin**.
+  - API pública: `OS_init(span)`, `OS_run`, `OS_yield`, `OS_delay`, `OS_getTicks` e `OS_tickIsr`. Essa última é a rotina **genérica** de tick, chamada pela ISR do temporizador.
+  - `MIROS_PREEMPTIVE` (1 por padrão) liga o *time-slicing* por tick. Com 0, a troca de contexto só ocorre em yield, delay ou wait. Um `signal()`/timeout só troca a thread se a CPU estiver na idle.
+  - Tudo é estático, sem alocação dinâmica. As pilhas são `std::array`, passadas como `std::span<uint32_t>` (mínimo `MIN_STACK_WORDS` = 96) e pré-preenchidas com 0xDEADBEEF (`Thread::stackFreeWords()` mede a folga).
+- ***Port* Cortex-M4F:** `Core/Inc/miros_port.h` + `Core/Src/miros_port_cm4f.cpp`.
+  - `port::CriticalSection` (RAII sobre o PRIMASK, aninhável), `requestContextSwitch()` (pende o PendSV), `inIsr()`, `irqEnabled()` e `initStackFrame()`.
+  - `PendSV_Handler` é `extern "C"` + `naked`, em assembly básico. Usa `OS_curr`/`OS_next`, que têm **linkage C** (definidos em `miros.cpp`).
+  - As threads rodam na **PSP** e as ISRs na **MSP**. Cada thread guarda o próprio EXC_RETURN. Se o bit 4 for 0, a thread usou a FPU, e o PendSV salva/restaura s16–s31; s0–s15 e FPSCR ficam por conta do *lazy stacking* do hardware.
+- **BSP:** `Core/Src/bsp.cpp`.
+  - `SystemClock_Config` liga o clock do PWR e configura HSI→PLL a 170 MHz.
+  - `OS_onStartup` programa o SysTick a 100 Hz usando a constante `SYSCLK_HZ` = 170 MHz, e **não** `SystemCoreClockUpdate()`, porque no Renode o RCC é um stub e o valor lido sai errado.
+  - `OS_onIdle` (WFI só com `NDEBUG`). `Q_onAssert` grava `Q_assertModule`/`Q_assertLine` e, em Debug, para num laço; com `NDEBUG`, reseta.
+- `Core/Src/stm32g4xx_it.cpp`: handlers de falha, `SysTick_Handler` (→ `HAL_IncTick` + `rtos::OS_tickIsr`) e a **tabela de vetores em C++** (`vectors[]` em `.isr_vector`). A tabela do startup da ST está **comentada de propósito**. Os handlers têm linkage C (`extern "C"` em `stm32g4xx_it.h`).
+- `Core/Src/main.cpp`: demo/validação da Fase 1, com as threads ping/pong (handshake por semáforos), worker (yield), ticker/waiter (delay + semáforo) e fpuA/fpuB (verificação do contexto da FPU).
 
 ## Estrutura
 ```
@@ -30,6 +41,7 @@ nucleog474re-1.17.repl / nucleog474re.repl   descrição da placa para o Renode 
 str-miros-stm32.launch   depuração remota GDB (STM32CubeIDE)
 CMakeLists.txt, CMakePresets.json, gcc-arm-none-eabi.cmake   build CMake/Ninja
 .vscode/   tarefas, depuração e configurações do VS Code
+tests/run-phase1.ps1   teste automatizado da Fase 1 no Renode
 build/   saída do build (ignorada pelo .gitignore)
 ```
 
@@ -63,17 +75,27 @@ Depois digite `start`, ou conecte o `gdb-multiarch` em `127.0.0.1:3333` e dê `c
 **CubeIDE:** gera `Debug/str-miros-cpp-stm32g474.elf` (`${ProjName}`), mas o `str-renode.resc` usa `Debug/str-miros-stm32.elf` por padrão. Sobrescreva `$binpath` ou renomeie o arquivo.
 
 ## Como testar
-Não há testes automatizados. O build deve terminar sem warnings (estado atual: 0 warnings com `-Wall`, GCC 16.1). A validação em execução é feita no Renode, em tempo simulado: depois de `emulation RunFor "00:00:06"`, ler com `sysbus ReadDoubleWord` os endereços de `SystemCoreClock`, `uwTick` e `conta0..2` (use `arm-none-eabi-nm` para achá-los). Valores esperados em 6 s: `SystemCoreClock` = 170000000, `uwTick` = 600, `conta0` = 9, `conta1` = 19, `conta2` = 10. Desligue o `LogFunctionNames` nos testes, senão a emulação fica muito lenta.
+Teste automatizado no Renode (compila, executa N segundos simulados e verifica os resultados gravados pelo firmware em variáveis globais):
+```powershell
+powershell -ExecutionPolicy Bypass -File tests/run-phase1.ps1 -Preemptive 1
+powershell -ExecutionPolicy Bypass -File tests/run-phase1.ps1 -Preemptive 0
+```
+- **Critérios:** build sem warnings, nenhuma asserção, CPU fora de handlers de falha, handshake ping/pong correto, `yield` progredindo, um evento por sinal com o waiter bloqueado, contexto da FPU preservado (`fpuErrors` = 0) e pilhas sem estouro.
+- **Sensibilidade comprovada:** com o salvamento de s16–s31 removido do PendSV, o teste acusa centenas de erros de FPU.
+- **Modo cooperativo:** o período do `ticker` atrasa até ~4% (o `OS_delay` é relativo e espera a thread atual ceder a CPU). É esperado e está tolerado pelo teste.
+- O script gera os builds em `build/test-p0` e `build/test-p1`, com caminhos relativos e sem espaços, que é o que o Renode exige.
 
 ## Regras e cuidados
 - Não editar `Drivers/`. Não regenerar o código pelo CubeMX (não há `.ioc`, e a geração sobrescreveria a tabela de vetores em C++ e o `startup` modificado).
-- Manter as threads **sem uso de FPU**: o PendSV não salva s16–s31 nem trata EXC_RETURN com FPU (a ABI é hard-float).
-- Pilhas de thread com 40 palavras são apertadas, porque as ISRs usam a mesma pilha. Aumente-as se a thread fizer chamadas mais profundas.
-- `OS_delay` não pode ser chamado da idle thread nem com `ticks == 0` (a thread bloquearia para sempre).
-- Sem commits/pushes sem autorização do usuário. A pasta **não é um repositório git** (foi baixada como ZIP `-master`).
+- FPU nas threads é permitida: o PendSV salva o contexto estendido. Se alterar o PendSV, rode o teste da Fase 1 (fpuA/fpuB).
+- Folga de pilha medida (Debug -O0): mínimo de 91 palavras livres com pilhas de 128 e 256. As ISRs usam a MSP, não a pilha das threads.
+- Chamadas bloqueantes (`OS_delay`, `OS_yield`, `Semaphore::wait`) não podem vir de ISR, da idle nem com interrupções desabilitadas. Todas têm `Q_REQUIRE`. `OS_delay(0)` é rejeitado.
+- `Semaphore::signal()` e `tryWait()` podem ser chamados de ISR.
+- Git: repositório local na branch `main`, autor "GuiMarangoni" (configurado só neste repo). **Sem commits ou pushes sem autorização do usuário.** Nunca versionar binários (.elf/.hex/.bin/.o/build/): o enunciado tira 2 pontos.
 - Atualizar `PROJECT_STATUS.md` e `CHANGELOG.md` a cada mudança relevante.
+- O enunciado exige declarar o uso de IA generativa (modelo e como foi usada) no README. Os autores precisam saber explicar todo o código.
 
 ## Convenções
-- Kernel em `namespace rtos`, nomes no estilo MiROS (`OS_xxx`, `OSThread_xxx`).
+- Kernel em `namespace rtos`, nomes no estilo MiROS (`OS_xxx`) para a API e classes (`Thread`, `Semaphore`) para as abstrações.
 - Comentários em inglês no kernel original e em português nas adições do aluno. Indentação mista de tabs e espaços (herdada); siga o estilo do arquivo que estiver editando.
 - Asserções via `qassert.h` (`Q_REQUIRE`, `Q_ERROR`, `Q_DEFINE_THIS_FILE`).

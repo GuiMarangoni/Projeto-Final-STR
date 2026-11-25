@@ -21,9 +21,9 @@
 #ifndef __STM32G4xx_IT_H
 #define __STM32G4xx_IT_H
 
-//#ifdef __cplusplus
-// extern "C" {
-//#endif
+#ifdef __cplusplus
+ extern "C" {
+#endif
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
@@ -59,8 +59,8 @@ void SysTick_Handler(void);
 
 /* USER CODE END EFP */
 
-//#ifdef __cplusplus
-//}
-//#endif
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* __STM32G4xx_IT_H */

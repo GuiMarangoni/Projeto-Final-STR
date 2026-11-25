@@ -41,9 +41,13 @@ target_include_directories(${TARGET_NAME} PRIVATE
     ${CMAKE_SOURCE_DIR}/Drivers/CMSIS/Include
 )
 
+# Preempção por tick no kernel: 1 = preemptivo, 0 = só cooperativo
+set(MIROS_PREEMPTIVE 1 CACHE STRING "Preempção por tick no MiROS (1/0)")
+
 target_compile_definitions(${TARGET_NAME} PRIVATE
     USE_HAL_DRIVER
     STM32G474xx
+    MIROS_PREEMPTIVE=${MIROS_PREEMPTIVE}
     $<$<CONFIG:Debug>:DEBUG>
 )
 

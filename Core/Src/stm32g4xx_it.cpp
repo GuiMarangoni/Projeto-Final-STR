@@ -91,29 +91,17 @@ void DebugMon_Handler(void)
 {
 }
 
-/**
-  * @brief This function handles Pendable request for system service.
-  */
-//void PendSV_Handler(void)
-//{
-//  /* USER CODE BEGIN PendSV_IRQn 0 */
-//
-//  /* USER CODE END PendSV_IRQn 0 */
-//  /* USER CODE BEGIN PendSV_IRQn 1 */
-//
-//  /* USER CODE END PendSV_IRQn 1 */
-//}
+/* PendSV_Handler (troca de contexto) está em miros_port_cm4f.cpp. */
 
 /**
   * @brief This function handles System tick timer.
+  * Único ponto de ligação entre o temporizador do hardware e o kernel:
+  * a base de tempo do RTOS é o contador de ticks por software.
   */
 void SysTick_Handler(void)
 {
   HAL_IncTick();
-  rtos::OS_tick();
-  __disable_irq();
-  rtos::OS_sched();
-  __enable_irq();
+  rtos::OS_tickIsr();
 }
 
 /******************************************************************************/

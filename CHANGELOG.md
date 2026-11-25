@@ -1,5 +1,29 @@
 # CHANGELOG
 
+## 2026-11-25 — Fase 1: concorrência cooperativa e semáforo
+### Adicionado
+- `rtos::Thread` (TCB como classe, `enum class ThreadState`, pilha em `std::span`, `stackFreeWords()`).
+- `rtos::Semaphore`: contador com fila FIFO de bloqueio (sem espera ativa); `wait`, `tryWait` e `signal` (este último pode ser chamado de ISR).
+- `rtos::OS_yield()`, `OS_getTicks()` e `OS_tickIsr()` (rotina genérica de tick).
+- `MIROS_PREEMPTIVE` (macro e cache do CMake): preempção por tick opcional.
+- `Core/Inc/miros_port.h` e `Core/Src/miros_port_cm4f.cpp`: *port* Cortex-M4F. O `PendSV_Handler` passa a ser `extern "C"` + `naked`; threads rodam na PSP; o contexto da FPU (s16–s31 + EXC_RETURN por thread) é salvo e o LR inicial aponta para uma armadilha de retorno.
+- `Core/Src/bsp.cpp`: clock, SysTick, idle e `Q_onAssert` (grava `Q_assertModule`/`Q_assertLine`).
+- `tests/run-phase1.ps1`: teste automatizado no Renode (14 verificações).
+
+### Alterado
+- `Core/Inc/miros.h` e `Core/Src/miros.cpp`: reescritos como núcleo portátil (a API antiga `OSThread`/`OSThread_start` foi substituída).
+- `Core/Src/main.cpp`: a demo dos 3 contadores foi substituída pela demo/validação da Fase 1.
+- `Core/Inc/stm32g4xx_it.h`: `extern "C"` reativado nos handlers.
+- `Core/Src/stm32g4xx_it.cpp`: `SysTick_Handler` chama `rtos::OS_tickIsr()`.
+- `CMakeLists.txt`: opção `MIROS_PREEMPTIVE`.
+- `.gitignore`: ignora binários (.elf/.hex/.bin/.o/.map/.su), `target/` e os logs rotacionados do Renode; versiona `.vscode/extensions.json`.
+
+### Corrigido
+- `OS_delay(0)` agora é rejeitado por asserção; `NDBEBUG` → `NDEBUG` em `OS_onIdle`; `<cstdint>` incluído em `miros.h`.
+
+## 2026-11-25 — Repositório git
+- `git init` (branch `main`) e commit inicial `294c05f`.
+
 ## 2026-11-25 — Renode 1.17 e correção do clock
 ### Corrigido
 - `Core/Src/miros.cpp`:

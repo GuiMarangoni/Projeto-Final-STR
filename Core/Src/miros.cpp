@@ -28,269 +28,310 @@
 * Git repo:
 * https://github.com/QuantumLeaps/MiROS
 ****************************************************************************/
+/*
+ * Núcleo portátil do kernel (independe do hardware). O código específico
+ * do Cortex-M4F está em miros_port_cm4f.cpp; o da placa, em bsp.cpp.
+ *
+ * Fase 1 (extensões): TCB como classe, yield() cooperativo, semáforo com
+ * fila FIFO de bloqueio, estados explícitos de thread e preempção por tick
+ * opcional (MIROS_PREEMPTIVE). Escalonamento: round-robin entre prontas.
+ */
+#include <cstddef>
 #include <cstdint>
 #include "miros.h"
+#include "miros_port.h"
 #include "qassert.h"
-#include "stm32g4xx.h"
 
 Q_DEFINE_THIS_FILE
 
 namespace rtos {
 
-OSThread * volatile OS_curr; /* pointer to the current thread */
-OSThread * volatile OS_next; /* pointer to the next thread to run */
+/* Thread atual e próxima: linkage C porque o PendSV (assembly) as acessa
+ * pelos nomes "OS_curr" e "OS_next". */
+extern "C" {
+Thread * volatile OS_curr = nullptr;
+Thread * volatile OS_next = nullptr;
+}
 
-OSThread *OS_thread[32 + 1]; /* array of threads started so far */
-uint32_t OS_readySet; /* bitmask of threads that are ready to run */
+namespace {
+constexpr uint32_t STACK_FILL = 0xDEADBEEFU;
+Thread idleThread;
+} // namespace
 
-uint8_t OS_threadNum; /* number of threads started */
-uint8_t OS_currIdx; /* current thread index for the circular array */
-
-
-OSThread idleThread;
-void main_idleThread() {
-    while (1) {
-        OS_onIdle();
+/* Estado interno do kernel. Todas as funções devem ser chamadas com as
+ * interrupções desabilitadas (dentro de port::CriticalSection). */
+class Kernel {
+public:
+    static void add(Thread *t, ThreadHandler handler, std::span<uint32_t> stack);
+    static void sched();
+    static void tick();
+    static void makeReady(Thread *t);
+    static void makeNotReady(Thread *t, ThreadState newState);
+    static void delay(Thread *t, uint32_t ticks) {
+        t->timeout_ = ticks;
+        makeNotReady(t, ThreadState::Delayed);
     }
-}
 
-void OS_init(void *stkSto, uint32_t stkSize) {
-    /* set the PendSV interrupt priority to the lowest level 0xFF */
-    *(uint32_t volatile *)0xE000ED20 |= (0xFFU << 16);
+    /* Um evento (semáforo, timeout) tornou uma thread pronta. No round-robin
+     * não há prioridade: só troca se a CPU estiver com a idle. */
+    static void onThreadReady() {
+        if (OS_next == &idleThread) {
+            sched();
+        }
+    }
 
-    /* start idleThread thread */
-    OSThread_start(&idleThread,
-                   &main_idleThread,
-                   stkSto, stkSize);
-}
+    static Thread *idle() { return &idleThread; }
+    static uint32_t ticks() { return tickCtr_; }
 
-void OS_sched(void) {
-    if (OS_readySet == 0U) { /* idle condition? */
-    	OS_currIdx = 0U; /* the idle thread */
+private:
+    static uint32_t bit(Thread const *t) { return 1U << (t->id_ - 1U); }
+
+    static Thread *threads_[MAX_THREADS + 1U];  /* [0] = idle */
+    static uint32_t readySet_;                  /* bit (id-1) = pronta */
+    static uint8_t threadNum_;                  /* threads registradas */
+    static uint8_t lastIdx_;                    /* última escolhida (RR) */
+    static volatile uint32_t tickCtr_;
+};
+
+Thread *Kernel::threads_[MAX_THREADS + 1U];
+uint32_t Kernel::readySet_;
+uint8_t Kernel::threadNum_;
+uint8_t Kernel::lastIdx_;
+volatile uint32_t Kernel::tickCtr_;
+
+void Kernel::add(Thread *t, ThreadHandler handler, std::span<uint32_t> stack) {
+    static_assert(offsetof(Thread, sp_) == 0U,
+                  "PendSV_Handler exige sp_ no offset 0 do TCB");
+    Q_REQUIRE(threadNum_ < Q_DIM(threads_));
+
+    /* pré-preenche a pilha para medir a marca d'água de uso */
+    for (uint32_t &w : stack) {
+        w = STACK_FILL;
+    }
+    t->stack_ = stack;
+    t->sp_ = port::initStackFrame(stack.data() + stack.size(), handler);
+    t->id_ = threadNum_;
+    t->timeout_ = 0U;
+    t->nextWaiter_ = nullptr;
+    threads_[threadNum_] = t;
+    ++threadNum_;
+
+    if (t == &idleThread) {
+        t->state_ = ThreadState::Ready;   /* a idle nunca entra no readySet */
     } else {
-    	do{ /* find the next ready thread*/
-            OS_currIdx++;
-            if(OS_currIdx == OS_threadNum){
-            	OS_currIdx = 1;
+        makeReady(t);
+    }
+}
+
+void Kernel::makeReady(Thread *t) {
+    t->state_ = ThreadState::Ready;
+    if (t != &idleThread) {
+        readySet_ |= bit(t);
+    }
+}
+
+void Kernel::makeNotReady(Thread *t, ThreadState newState) {
+    Q_REQUIRE(t != &idleThread);
+    t->state_ = newState;
+    readySet_ &= ~bit(t);
+}
+
+/* Escolhe a próxima thread (round-robin entre as prontas; idle se nenhuma)
+ * e, se for diferente da atual, solicita a troca de contexto. */
+void Kernel::sched() {
+    Thread *next;
+    if (readySet_ == 0U) {
+        next = &idleThread;
+    } else {
+        uint8_t idx = lastIdx_;
+        do {
+            ++idx;
+            if (idx >= threadNum_) {
+                idx = 1U;
             }
-            OS_next = OS_thread[OS_currIdx];
-    	}while((OS_readySet & (1U <<(OS_currIdx - 1U))) == 0 );
+        } while ((readySet_ & (1U << (idx - 1U))) == 0U);
+        lastIdx_ = idx;
+        next = threads_[idx];
     }
-    OS_next = OS_thread[OS_currIdx];
 
-    /* trigger PendSV, if needed */
-    if(OS_next != OS_curr){
-    	*(uint32_t volatile *)0xE000ED04 = (1U << 28);
+    /* atualiza estados: uma escolha anterior ainda não efetivada pelo
+     * PendSV, ou a thread atual, voltam a "Ready" se ainda estavam rodando */
+    Thread *pending = OS_next;
+    if ((pending != nullptr) && (pending != next)
+        && (pending->state_ == ThreadState::Running)) {
+        pending->state_ = ThreadState::Ready;
+    }
+    Thread *curr = OS_curr;
+    if ((curr != nullptr) && (curr != next)
+        && (curr->state_ == ThreadState::Running)) {
+        curr->state_ = ThreadState::Ready;
+    }
+    next->state_ = ThreadState::Running;
+    OS_next = next;
+
+    if (next != curr) {
+        port::requestContextSwitch();
     }
 }
 
-void OS_run(void) {
-    /* callback to configure and start interrupts */
-    OS_onStartup();
-
-    __disable_irq();
-    OS_sched();
-    __enable_irq();
-
-    /* the following code should never execute */
-    Q_ERROR();
+/* Processa os timeouts de OS_delay() (um tick). */
+void Kernel::tick() {
+    tickCtr_ = tickCtr_ + 1U;
+    for (uint8_t n = 1U; n < threadNum_; ++n) {
+        Thread *t = threads_[n];
+        if (t->state_ == ThreadState::Delayed) {
+            --t->timeout_;
+            if (t->timeout_ == 0U) {
+                makeReady(t);
+            }
+        }
+    }
 }
 
-void OS_tick(void) {
-	uint8_t n = 0;
-	for(n=1U;n<OS_threadNum; n++){ 				/* cycle through every thread but the idle */
-		if(OS_thread[n]->timeout != 0U){
-			OS_thread[n]->timeout--;			/* decrease the timeout */
-			if(OS_thread[n]->timeout == 0U){
-				OS_readySet |= (1U << (n-1U));	/* if the thread is ready mask the corresponding bit */
-			}
-		}
-	}
+/* ======================= Thread ======================= */
+void Thread::start(ThreadHandler handler, std::span<uint32_t> stack) {
+    Q_REQUIRE(handler != nullptr);
+    Q_REQUIRE(stack.size() >= MIN_STACK_WORDS);
+    Q_REQUIRE(state_ == ThreadState::Dormant);
+
+    port::CriticalSection cs;
+    Kernel::add(this, handler, stack);
+}
+
+uint32_t Thread::stackFreeWords() const {
+    uint32_t n = 0U;
+    for (uint32_t w : stack_) {
+        if (w != STACK_FILL) {
+            break;
+        }
+        ++n;
+    }
+    return n;
+}
+
+/* ===================== Semaphore ====================== */
+void Semaphore::enqueue(Thread *t) {
+    t->nextWaiter_ = nullptr;
+    if (tail_ == nullptr) {
+        head_ = t;
+    } else {
+        tail_->nextWaiter_ = t;
+    }
+    tail_ = t;
+}
+
+Thread *Semaphore::dequeue() {
+    Thread *t = head_;
+    if (t != nullptr) {
+        head_ = t->nextWaiter_;
+        if (head_ == nullptr) {
+            tail_ = nullptr;
+        }
+        t->nextWaiter_ = nullptr;
+    }
+    return t;
+}
+
+void Semaphore::wait() {
+    Q_REQUIRE(!port::inIsr());
+    Q_REQUIRE(port::irqEnabled());
+
+    port::CriticalSection cs;
+    Thread *curr = OS_curr;
+    Q_REQUIRE(curr != Kernel::idle());
+
+    if (count_ > 0U) {
+        count_ = count_ - 1U;
+    } else {
+        /* sem crédito: bloqueia (sai do readySet) e entra na fila FIFO.
+         * Quem fizer signal() transfere o crédito diretamente a esta
+         * thread, que retoma a execução após o fim da seção crítica. */
+        enqueue(curr);
+        Kernel::makeNotReady(curr, ThreadState::Blocked);
+        Kernel::sched();
+    }
+}
+
+bool Semaphore::tryWait() {
+    port::CriticalSection cs;
+    if (count_ > 0U) {
+        count_ = count_ - 1U;
+        return true;
+    }
+    return false;
+}
+
+void Semaphore::signal() {
+    port::CriticalSection cs;
+    Thread *t = dequeue();
+    if (t != nullptr) {
+        Kernel::makeReady(t);
+        Kernel::onThreadReady();
+    } else if (count_ < max_) {
+        count_ = count_ + 1U;
+    }
+}
+
+/* ===================== API do kernel ===================== */
+void OS_init(std::span<uint32_t> idleStack) {
+    idleThread.start([] {
+        for (;;) {
+            OS_onIdle();
+        }
+    }, idleStack);
+}
+
+void OS_run() {
+    port::init();
+    OS_onStartup();   /* clock e temporizador do tick (BSP) */
+
+    {
+        port::CriticalSection cs;
+        Kernel::sched();
+    }   /* ao reabilitar as interrupções o PendSV entra na 1ª thread */
+
+    Q_ERROR();        /* nunca deve chegar aqui */
+    for (;;) {
+    }
+}
+
+void OS_yield() {
+    Q_REQUIRE(!port::inIsr());
+    Q_REQUIRE(port::irqEnabled());
+    port::CriticalSection cs;
+    Kernel::sched();  /* round-robin: passa a vez à próxima pronta */
 }
 
 void OS_delay(uint32_t ticks) {
-    __asm volatile ("cpsid i");
+    Q_REQUIRE(ticks > 0U);          /* 0 bloquearia a thread para sempre */
+    Q_REQUIRE(!port::inIsr());
+    Q_REQUIRE(port::irqEnabled());
 
-    /* never call OS_delay from the idleThread */
-    Q_REQUIRE(OS_curr != OS_thread[0]);
+    port::CriticalSection cs;
+    Thread *curr = OS_curr;
+    Q_REQUIRE(curr != Kernel::idle());
+    Kernel::delay(curr, ticks);
+    Kernel::sched();
+}
 
-    OS_curr->timeout = ticks;
-    OS_readySet &= ~(1U << (OS_currIdx - 1U));
-    OS_sched();
-    __asm volatile ("cpsie i");
- }
+Thread const *OS_currentThread() {
+    return OS_curr;
+}
 
-void OSThread_start(
-    OSThread *me,
-    OSThreadHandler threadHandler,
-    void *stkSto, uint32_t stkSize)
-{
-    /* round down the stack top to the 8-byte boundary
-    * NOTE: ARM Cortex-M stack grows down from hi -> low memory
-    */
-    uint32_t *sp = (uint32_t *)((((uint32_t)stkSto + stkSize) / 8) * 8);
-    uint32_t *stk_limit;
+uint32_t OS_getTicks() {
+    return Kernel::ticks();
+}
 
-    /* thread number must be in ragne
-    * and must be unused
-    */
-    Q_REQUIRE((OS_threadNum < Q_DIM(OS_thread)) && (OS_thread[OS_threadNum] == (OSThread *)0));
-
-    *(--sp) = (1U << 24);  /* xPSR */
-    *(--sp) = (uint32_t)threadHandler; /* PC */
-    *(--sp) = 0x0000000EU; /* LR  */
-    *(--sp) = 0x0000000CU; /* R12 */
-    *(--sp) = 0x00000003U; /* R3  */
-    *(--sp) = 0x00000002U; /* R2  */
-    *(--sp) = 0x00000001U; /* R1  */
-    *(--sp) = 0x00000000U; /* R0  */
-    /* additionally, fake registers R4-R11 */
-    *(--sp) = 0x0000000BU; /* R11 */
-    *(--sp) = 0x0000000AU; /* R10 */
-    *(--sp) = 0x00000009U; /* R9 */
-    *(--sp) = 0x00000008U; /* R8 */
-    *(--sp) = 0x00000007U; /* R7 */
-    *(--sp) = 0x00000006U; /* R6 */
-    *(--sp) = 0x00000005U; /* R5 */
-    *(--sp) = 0x00000004U; /* R4 */
-
-    /* save the top of the stack in the thread's attibute */
-    me->sp = sp;
-
-    /* round up the bottom of the stack to the 8-byte boundary */
-    stk_limit = (uint32_t *)(((((uint32_t)stkSto - 1U) / 8) + 1U) * 8);
-
-    /* pre-fill the unused part of the stack with 0xDEADBEEF */
-    for (sp = sp - 1U; sp >= stk_limit; --sp) {
-        *sp = 0xDEADBEEFU;
+void OS_tickIsr() {
+    port::CriticalSection cs;
+    Kernel::tick();
+    if constexpr (PREEMPTIVE) {
+        if (OS_curr != nullptr) {
+            Kernel::sched();        /* time-slicing round-robin */
+        }
+    } else {
+        Kernel::onThreadReady();    /* só sai da idle */
     }
-
-    /* register the thread with the OS */
-    OS_thread[OS_threadNum] = me;
-    /* make the thread ready to run */
-    if (OS_threadNum > 0U) {
-        OS_readySet |= (1U << (OS_threadNum - 1U));
-    }
-    OS_threadNum++;
-}
-/***********************************************/
-/* Frequência do SYSCLK configurada por SystemClock_Config():
- * HSI 16 MHz / PLLM 4 * PLLN 85 / PLLR 2 = 170 MHz.
- * Usada para programar o SysTick em vez de SystemCoreClockUpdate(), que
- * no Renode lê um RCC apenas simulado (stub) e calcula um valor incorreto. */
-constexpr uint32_t SYSCLK_HZ = 170000000U;
-
-void SystemClock_Config(void)
-{
-  RCC_OscInitTypeDef RCC_OscInitStruct = {0};
-  RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
-
-  /* Habilita o clock do PWR antes de acessar seus registradores
-   * (HAL_Init()/HAL_MspInit() não são chamados neste projeto). */
-  __HAL_RCC_PWR_CLK_ENABLE();
-
-  /** Configure the main internal regulator output voltage
-  */
-  HAL_PWREx_ControlVoltageScaling(PWR_REGULATOR_VOLTAGE_SCALE1_BOOST);
-
-  /** Initializes the RCC Oscillators according to the specified parameters
-  * in the RCC_OscInitTypeDef structure.
-  */
-  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI;
-  RCC_OscInitStruct.HSIState = RCC_HSI_ON;
-  RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
-  RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
-  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSI;
-  RCC_OscInitStruct.PLL.PLLM = RCC_PLLM_DIV4;
-  RCC_OscInitStruct.PLL.PLLN = 85;
-  RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV2;
-  RCC_OscInitStruct.PLL.PLLQ = RCC_PLLQ_DIV2;
-  RCC_OscInitStruct.PLL.PLLR = RCC_PLLR_DIV2;
-  if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
-  {
-    //Default_Handler();
-  }
-
-  /** Initializes the CPU, AHB and APB buses clocks
-  */
-  RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK
-                              |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;
-  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
-  RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
-  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV1;
-  RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
-
-  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_4) != HAL_OK)
-  {
-    //Default_Handler();
-  }
 }
 
-void OS_onStartup(void) {
-	SystemClock_Config();
-    SystemCoreClock = SYSCLK_HZ; /* valor fixo; ver comentário em SYSCLK_HZ */
-    SysTick_Config(SystemCoreClock / TICKS_PER_SEC);
-
-    /* set the SysTick interrupt priority (highest) */
-    NVIC_SetPriority(SysTick_IRQn, 0U);
-}
-
-void OS_onIdle(void) {
-#ifdef NDBEBUG
-    __WFI(); /* stop the CPU and Wait for Interrupt */
-#endif
-}
-
-}//fim namespace
-
-void Q_onAssert(char const *module, int loc) {
-    /* TBD: damage control */
-    (void)module; /* avoid the "unused parameter" compiler warning */
-    (void)loc;    /* avoid the "unused parameter" compiler warning */
-    NVIC_SystemReset();
-}
-
-/***********************************************/
-__attribute__ ((naked, optimize("-fno-stack-protector")))
-void PendSV_Handler(void) {
-__asm volatile (
-
-    /* __disable_irq(); */
-    "  CPSID         I                 \n"
-
-    /* if (OS_curr != (OSThread *)0) { */
-    "  LDR           r1,=_ZN4rtos7OS_currE       \n"
-    "  LDR           r1,[r1,#0x00]     \n"
-    "  CBZ           r1,PendSV_restore \n"
-
-    /*     push registers r4-r11 on the stack */
-    "  PUSH          {r4-r11}          \n"
-
-    /*     OS_curr->sp = sp; */
-    "  LDR           r1,=_ZN4rtos7OS_currE       \n"
-    "  LDR           r1,[r1,#0x00]     \n"
-    "  STR           sp,[r1,#0x00]     \n"
-    /* } */
-
-    "PendSV_restore:                   \n"
-    /* sp = OS_next->sp; */
-    "  LDR           r1,=_ZN4rtos7OS_nextE       \n"
-    "  LDR           r1,[r1,#0x00]     \n"
-    "  LDR           sp,[r1,#0x00]     \n"
-
-    /* OS_curr = OS_next; */
-    "  LDR           r1,=_ZN4rtos7OS_nextE       \n"
-    "  LDR           r1,[r1,#0x00]     \n"
-    "  LDR           r2,=_ZN4rtos7OS_currE       \n"
-    "  STR           r1,[r2,#0x00]     \n"
-
-    /* pop registers r4-r11 */
-    "  POP           {r4-r11}          \n"
-
-    /* __enable_irq(); */
-    "  CPSIE         I                 \n"
-
-    /* return to the next thread */
-    "  BX            lr                \n"
-    );
-}
+} // namespace rtos
