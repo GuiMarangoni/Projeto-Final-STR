@@ -63,7 +63,10 @@ O kernel é dividido em três camadas. Só o *port* e a BSP conhecem o hardware.
 - **Trace (Fase 2): SEGGER SystemView via LPUART1** (`MIROS_TRACE`, ligado por padrão no CMake).
   - `Core/Inc/miros_trace.h` define os *hooks* que o núcleo chama: criação de thread, ready/not-ready, troca de contexto, entrada e saída de ISR, chamada e retorno de API. Com `MIROS_TRACE=0` todos são funções inline vazias.
   - `Core/Trace/miros_trace_sysview.cpp` liga esses *hooks* ao SystemView: lista de tarefas, módulo de API "MiROS" (IDs em `trace::Api`) e timestamp em ciclos de CPU calculado pelo SysTick (`uwTick*(LOAD+1)+(LOAD-VAL)`). Por isso o `HAL_IncTick()` **precisa** ser a 1ª instrução do `SysTick_Handler`.
-  - `Core/Trace/sysview_uart.cpp` é o transporte: LPUART1 em PA2/PA3 (AF12), 921 600 baud, um byte por interrupção, protocolo `SEGGER_SYSVIEW_REC`.
+  - `Core/Trace/sysview_uart.cpp` é o transporte: LPUART1 em PA2/PA3 (AF12), 921 600 baud, um byte por interrupção.
+    - O handshake é **próprio**; o `SEGGER_SYSVIEW_REC.c` não é mais compilado. Ele aceita o hello curto `"SV"`+2 bytes (gravador UART) e o de 32 bytes `"SEGGER SystemView V4.10.02"`+zeros (gravador **IP** do SystemView 4.x, que é o usado com o Renode), e responde no mesmo formato (`"SEGGER SystemView V3.32.00"`).
+    - Um novo hello é aceito a qualquer momento: `SEGGER_SYSVIEW_Stop()` + descarte do buffer de subida, para o `START` do novo host receber a inicialização de novo. O byte `'S'` nunca é um comando válido, por isso marca o início de um hello mesmo durante a gravação.
+    - Depois do `STOP`, o alvo para de transmitir até o próximo hello. Sem isso, o Renode retém os bytes e os entrega ao próximo cliente antes da resposta ao hello.
     - A ISR da LPUART **não** é registrada no trace, para não criar realimentação.
     - Comandos estendidos do host (≥ 128) são retidos até chegar o byte de parâmetro (correção necessária para o `GET_MODULE`).
   - A troca de contexto é registrada pelo PendSV, que chama `miros_onContextSwitch()` (C, com interrupções desabilitadas). Essa função não pode usar a FPU.
@@ -91,6 +94,7 @@ tests/run-phase4.ps1   teste automatizado da Fase 4 (EDF e RM) no Renode
 tests/run-phase5.ps1   teste automatizado da Fase 5 (sem e com PIP) no Renode
 tests/run-pip-chain.ps1   teste da herança transitiva / mutexes aninhados (MIROS_APP=6)
 tools/sysview_capture.py   cliente host do protocolo SystemView (captura + decodificação)
+tools/sysview_bridge.py   ponte SystemView (porta 19112) <-> Renode (19111); necessária para o aplicativo SystemView
 Core/Trace/   integração do trace (SystemView + LPUART1) e configs SEGGER
 ThirdParty/SEGGER/   fontes oficiais SystemView/RTT (não editar)
 build/   saída do build (ignorada pelo .gitignore)
@@ -156,20 +160,23 @@ Fase 2 (trace): `powershell -ExecutionPolicy Bypass -File tests/run-phase2.ps1 -
 - Com a app 4: verifica também a ausência de `DEADLINE_MISS` e cerca de 37,5 jobs/s.
 - Com a app 5 e PIP: verifica *inherit*/*restore* pareados e nenhum `DEADLINE_MISS`.
 - Com a app 5 sem PIP: verifica `DEADLINE_MISS` de H e nenhuma herança.
-- Sobe o Renode com a LPUART1 em TCP 19111 e usa `tools/sysview_capture.py` como host. O cliente faz handshake "SV", START, GET_NUMMODULES e GET_MODULE 0, como o SystemView.
+- Sobe o Renode com a LPUART1 em TCP 19111 e usa `tools/sysview_capture.py` como host, em duas sessões seguidas: 2 s com `--hello uart` (`"SV"`) direto no Renode e depois a captura principal com `--hello ip` (32 bytes) passando pela ponte (porta `$Port+1`). A segunda testa a reconexão e precisa receber o `INIT` de novo. O cliente faz handshake, START, GET_NUMMODULES e GET_MODULE 0, como o SystemView.
 - **Verifica:** nenhum OVERFLOW, as 7 tarefas presentes, o módulo MiROS descrito, o SysTick a ~100 Hz, trocas de contexto, ready/bloqueio e eventos de API.
-- O cliente reenvia o hello a cada 2 s, porque bytes recebidos antes de o alvo ligar a UART são perdidos.
+- O cliente reenvia o hello a cada 2 s, porque bytes recebidos antes de o alvo ligar a UART são perdidos. Ele também esvazia a conexão antes do hello e depois do STOP, porque o Renode retém bytes não lidos para o próximo cliente.
 
 **Ver no SEGGER SystemView** (aplicativo instalado pelo usuário):
 1. Rode o Renode (tarefa "Renode: iniciar emulação" ou o comando manual) e dê `start`.
-2. No SystemView, vá em *Target → Recorder Configuration → IP*, endereço `127.0.0.1`, porta `19111`, e depois em *Start Recording*.
+2. Rode a ponte: `python tools/sysview_bridge.py` (ou a tarefa "SystemView: ponte para o Renode"). Ela escuta na porta 19112 e fala com o Renode na 19111.
+   - **Por que a ponte:** o SystemView 4.10 lê o hello de 32 bytes com um único `recv()`, e o Renode entrega a resposta da UART fatiada ("Failed to receive target HELLO Message"). Mandar a resposta em rajada pelo firmware **não** resolve (0/20 num teste). A ponte junta a resposta e, ao desconectar, envia STOP e fecha a conexão de forma ordenada. Um RST do SystemView faz o Renode parar de escutar na 19111.
+   - No modo IP, o SystemView manda cada comando **precedido do tamanho** (`01 01` = START, `02 80 00` = GET_MODULE 0). A ponte remove esse prefixo, porque o alvo fala o protocolo da UART e leria o `02` como STOP (a gravação parava depois de ~30 ms). No modo `ip`, o `sysview_capture.py` também manda os comandos com prefixo. `sysview_bridge.py -v` mostra os comandos recebidos.
+3. No SystemView, vá em *Target → Recorder Configuration → IP*, endereço `127.0.0.1`, porta **`19112`**, e depois em *Start Recording*.
 3. Na placa real (quando houver): recorder **UART**, a porta COM do ST-LINK, a 921 600 baud.
 
 ## Regras e cuidados
 - Não editar `Drivers/`. Não regenerar o código pelo CubeMX (não há `.ioc`, e a geração sobrescreveria a tabela de vetores em C++ e o `startup` modificado).
 - FPU nas threads é permitida: o PendSV salva o contexto estendido. Se alterar o PendSV, rode o teste da Fase 1 (fpuA/fpuB).
 - Folga de pilha medida (Debug -O0): mínimo de 69 palavras livres com o trace ligado (91 sem), com pilhas de 128 e 256. As ISRs usam a MSP, não a pilha das threads.
-- Nova ISR de aplicação: chame `rtos::trace::isrEnter()`/`isrExit()` nela, para aparecer no trace. Novo evento de API: acrescente-o a `trace::Api`, `API_COUNT` e à string do módulo em `miros_trace_sysview.cpp`.
+- Nova ISR de aplicação: chame `rtos::trace::isrEnter()`/`isrExit()` nela, para aparecer no trace. Novo evento de API: acrescente-o a `trace::Api`, `API_COUNT` e à string do módulo em `miros_trace_sysview.cpp`. A string precisa caber em `SEGGER_SYSVIEW_MAX_STRING_LEN` (384, em `Core/Trace/SEGGER_SYSVIEW_Conf.h`). Se for truncada, o SystemView mostra "Function #5xx". Atualize também a verificação "módulo MiROS completo" de `run-phase2.ps1`.
 - Chamadas bloqueantes (`OS_delay`, `OS_yield`, `Semaphore::wait`) não podem vir de ISR, da idle nem com interrupções desabilitadas. Todas têm `Q_REQUIRE`. `OS_delay(0)` é rejeitado.
 - `Semaphore::signal()` e `tryWait()` podem ser chamados de ISR.
 - Git: branch `main`, autor "GuiMarangoni" (configurado só neste repo).

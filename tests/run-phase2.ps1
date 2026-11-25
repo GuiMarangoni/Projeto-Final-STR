@@ -6,7 +6,11 @@
   Compila o firmware com MIROS_TRACE=ON, executa no Renode com a LPUART1
   exposta na porta TCP 19111 e usa tools/sysview_capture.py como host
   SystemView (handshake + START + GET_MODULEDESC). Verifica:
-    - handshake "SV" e fluxo decodificável sem erros
+    - handshake nos dois formatos e reconexão: uma 1ª sessão curta com o
+      hello "SV" (gravador UART), depois uma 2ª com o hello de 32 bytes do
+      gravador IP do SystemView, passando por tools/sysview_bridge.py, que
+      precisa receber a inicialização de novo
+    - fluxo decodificável sem erros
     - nenhum pacote de OVERFLOW (sem perda de eventos)
     - todas as threads da aplicação na lista de tarefas
     - ISR do SysTick registrada a ~100 Hz, trocas de contexto e Idle
@@ -32,7 +36,7 @@ $Renode = Get-RenodePath
 $bd = "build/test-trace-app$App$(if ($App -eq 5) { "-pip$Pip" })"
 $build = Invoke-FirmwareBuild -BuildDir $bd -Defines @{ MIROS_APP = $App; MIROS_TRACE = 'ON'; MIROS_PREEMPTIVE = 1; MIROS_PIP = $Pip }
 
-Remove-Item "$bd/trace.json", "$bd/trace.bin" -ErrorAction SilentlyContinue
+Remove-Item "$bd/trace.json", "$bd/trace.bin", "$bd/trace-uart.json" -ErrorAction SilentlyContinue
 Write-Host "== Renode (porta $Port) + captura de $Seconds s"
 $renodeArgs = @('--disable-gui', '--plain', '-P', '1234', '-e',
           "`"`$binpath=@$bd/str-miros-stm32.elf; `$sysviewPort=$Port; include @str-renode.resc; start`"")
@@ -43,14 +47,29 @@ try {
         Start-Sleep -Milliseconds 500
         if ((Get-Content "$bd/renode-out.txt" -ErrorAction SilentlyContinue) -match 'GDB server with all CPUs started') { break }
     }
-    & $Python -I tools/sysview_capture.py --port $Port --seconds $Seconds `
-        --out "$bd/trace.bin" --json "$bd/trace.json" | Write-Host
+    Write-Host "-- sessão 1: hello UART (SV), 2 s"
+    & $Python -I tools/sysview_capture.py --port $Port --seconds 2 --hello uart `
+        --json "$bd/trace-uart.json" | Write-Host
+    # sessão 2 pela ponte (tools/sysview_bridge.py), o caminho usado com o
+    # aplicativo SystemView
+    $bridgePort = $Port + 1
+    $bridge = Start-Process -FilePath $Python -ArgumentList '-I', 'tools/sysview_bridge.py', '--listen', $bridgePort, '--target', $Port `
+        -WorkingDirectory $root -RedirectStandardOutput "$bd/bridge-out.txt" -RedirectStandardError "$bd/bridge-err.txt" -NoNewWindow -PassThru
+    try {
+        Start-Sleep -Seconds 1
+        Write-Host "-- sessão 2 (reconexão, pela ponte na porta $bridgePort): hello IP (32 bytes), $Seconds s"
+        & $Python -I tools/sysview_capture.py --port $bridgePort --seconds $Seconds --hello ip `
+            --out "$bd/trace.bin" --json "$bd/trace.json" | Write-Host
+    } finally {
+        Stop-Process -Id $bridge.Id -Force -ErrorAction SilentlyContinue
+    }
 } finally {
     Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
 }
 
 if (-not (Test-Path "$bd/trace.json")) { Write-Host "== FALHOU: captura não produziu resultado"; exit 1 }
 $st = Get-Content "$bd/trace.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+$stU = if (Test-Path "$bd/trace-uart.json") { Get-Content "$bd/trace-uart.json" -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
 $ev = $st.events
 function Get-Ev($name) { $v = $ev.$name; if ($null -eq $v) { 0 } else { [int64]$v } }
 $names = @($st.tasks.PSObject.Properties | ForEach-Object { $_.Value.name })
@@ -59,18 +78,22 @@ $missing = @($expected | Where-Object { $names -notcontains $_ })
 $sim = [double]$st.sim_seconds
 $sysTick = if ($st.isr_ids.'15') { [int64]$st.isr_ids.'15' } else { 0 }
 $apiIds = @($st.api_events.PSObject.Properties | ForEach-Object { [int]$_.Name })
-$moduleOk = @($st.modules | Where-Object { $_.desc -like 'M=MiROS*' }).Count -gt 0
+# descrição completa (sem truncar em SEGGER_SYSVIEW_MAX_STRING_LEN): precisa
+# chegar até o último evento, senão o SystemView mostra "Function #5xx"
+$moduleOk = @($st.modules | Where-Object { $_.desc -like 'M=MiROS*' -and $_.desc -like '*10 PIP_restore*' }).Count -gt 0
 # API esperada: app 1 usa yield(0), delay(1), wait(2), signal(3); app 3 não usa yield
 $apiExpected = switch ($App) { 1 { @(0, 1, 2, 3) } 3 { @(1, 2, 3) } 4 { @(2, 3, 5) } 5 { if ($Pip) { @(5, 7, 8, 9, 10) } else { @(2, 3, 5, 6) } } }   # 5 = Job (PeriodicTask)
 $resNames = @($st.resources.PSObject.Properties | ForEach-Object { $_.Value })
 
 $checks = @(
     @{ n = 'build sem warnings';           ok = ($build.Warnings -eq 0);                   v = "$($build.Warnings) warnings" }
-    @{ n = 'handshake SV';                 ok = ($st.hello.StartsWith('SV'));              v = $st.hello }
+    @{ n = 'sessão 1: handshake SV';       ok = ($null -ne $stU -and $stU.hello.StartsWith('SV') -and $stU.packets -gt 0); v = $(if ($stU) { "$($stU.hello) / $($stU.packets) pacotes" } else { 'sem resultado' }) }
+    @{ n = 'sessão 2: hello IP (ponte)';     ok = ($st.hello.StartsWith('SEGGER SystemView V')); v = $st.hello }
+    @{ n = 'reconexão reenvia INIT';       ok = ((Get-Ev 'INIT') -ge 1);                   v = "INIT=$(Get-Ev 'INIT')" }
     @{ n = 'fluxo decodificado sem erro';  ok = ($null -eq $st.decode_error);             v = "$($st.packets) pacotes, $($st.bytes) bytes" }
     @{ n = 'sem OVERFLOW (sem perda)';     ok = ($st.overflows -eq 0);                     v = "$($st.overflows) overflows, $($st.dropped) perdidos" }
     @{ n = 'lista de tarefas completa';    ok = ($missing.Count -eq 0);                    v = ($names -join ',') }
-    @{ n = 'módulo MiROS descrito';        ok = $moduleOk;                                 v = '' }
+    @{ n = 'módulo MiROS completo';      ok = $moduleOk;                                 v = '' }
     @{ n = 'tempo do alvo coerente';       ok = ($sim -gt 0.5);                            v = ('{0:N2} s' -f $sim) }
     @{ n = 'SysTick ~100 Hz';              ok = ($sim -gt 0 -and [math]::Abs($sysTick / $sim - 100) -le 2); v = ('{0} ISRs ({1:N1}/s)' -f $sysTick, ($sysTick / [math]::Max($sim, 0.001))) }
     @{ n = 'trocas de contexto';           ok = ((Get-Ev 'TASK_START_EXEC') -gt 100);     v = (Get-Ev 'TASK_START_EXEC') }

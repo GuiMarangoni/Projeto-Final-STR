@@ -152,7 +152,16 @@ def decode(data):
     return st
 
 
-def capture(host, port, seconds, wait_connect):
+# hello do host: "ip" = 32 bytes e comandos com prefixo de tamanho, como o
+# gravador IP do SystemView 4.x (use pela ponte tools/sysview_bridge.py);
+# "uart" = "SV" + versão e comandos sem prefixo, como o gravador UART
+HELLO_IP = b"SEGGER SystemView V4.10.02".ljust(32, b"\0")
+HELLO_UART = b"SV" + bytes([3, 0])
+
+
+def capture(host, port, seconds, wait_connect, hello_mode="ip"):
+    req = HELLO_IP if hello_mode == "ip" else HELLO_UART
+    expect = b"SEGGER SystemView" if hello_mode == "ip" else b"SV"
     deadline = time.time() + wait_connect
     while True:
         try:
@@ -163,30 +172,39 @@ def capture(host, port, seconds, wait_connect):
                 raise SystemExit("não foi possível conectar em %s:%d" % (host, port))
             time.sleep(0.5)
     s.settimeout(0.5)
+    drain(s, quiet=0.3, limit=3.0)   # restos de uma sessão anterior
     # hello do host; reenviado periodicamente porque bytes recebidos antes
     # de o alvo habilitar a UART são descartados
     hello = b""
     t0 = time.time()
     next_hello = 0.0
-    while len(hello) < 4 and time.time() - t0 < wait_connect:
+    while len(hello) < len(req) and time.time() - t0 < wait_connect:
         if not hello and time.time() >= next_hello:
-            s.sendall(b"SV" + bytes([3, 0]))
+            s.sendall(req)
             next_hello = time.time() + 2.0
         try:
-            chunk = s.recv(4 - len(hello))
+            chunk = s.recv(len(req) - len(hello))
             if not chunk:
                 raise SystemExit("conexão fechada durante o handshake")
             hello += chunk
         except socket.timeout:
             pass
-    if hello[:2] != b"SV":
+    if not hello.startswith(expect):
         raise SystemExit("handshake falhou: recebido %r" % hello)
-    s.sendall(bytes([CMD_START]))
+    hello = hello.rstrip(b"\0")
+
+    def send_cmd(*cmd):
+        # gravador IP: cada comando vai precedido do seu tamanho, como faz o
+        # SystemView (o alvo só entende isso através de tools/sysview_bridge.py)
+        data = bytes(cmd)
+        s.sendall(bytes([len(data)]) + data if hello_mode == "ip" else data)
+
+    send_cmd(CMD_START)
     time.sleep(0.2)
     # como o SystemView faz: nº de módulos e a descrição do módulo 0 (MiROS)
-    s.sendall(bytes([CMD_GET_NUMMODULES]))
+    send_cmd(CMD_GET_NUMMODULES)
     time.sleep(0.1)
-    s.sendall(bytes([CMD_GET_MODULE, 0]))
+    send_cmd(CMD_GET_MODULE, 0)
     buf = bytearray()
     t0 = time.time()
     while time.time() - t0 < seconds:
@@ -197,12 +215,31 @@ def capture(host, port, seconds, wait_connect):
             buf += chunk
         except socket.timeout:
             pass
+    # STOP e esvazia a conexão até ficar em silêncio: o que o alvo enviou
+    # antes de processar o STOP ficaria retido no Renode e chegaria ao
+    # próximo host antes da resposta ao hello dele
     try:
-        s.sendall(bytes([CMD_STOP]))
+        send_cmd(CMD_STOP)
+        drain(s, quiet=0.5, limit=5.0)
     except OSError:
         pass
     s.close()
     return hello, bytes(buf)
+
+
+def drain(s, quiet, limit):
+    """Lê e descarta até 'quiet' s sem dados (no máximo 'limit' s)."""
+    old = s.gettimeout()
+    s.settimeout(quiet)
+    t0 = time.time()
+    try:
+        while time.time() - t0 < limit:
+            if not s.recv(65536):
+                break
+    except socket.timeout:
+        pass
+    finally:
+        s.settimeout(old)
 
 
 def main():
@@ -220,12 +257,15 @@ def main():
     ap.add_argument("--out", help="grava o fluxo bruto (após o handshake)")
     ap.add_argument("--json", help="grava as estatísticas em JSON")
     ap.add_argument("--decode", help="só decodifica um arquivo .bin já capturado")
+    ap.add_argument("--hello", choices=("ip", "uart"), default="ip",
+                    help="formato do hello: ip (32 bytes, gravador IP) ou uart (\"SV\")")
     args = ap.parse_args()
 
     if args.decode:
-        hello, data = b"SV??", open(args.decode, "rb").read()
+        hello, data = b"??", open(args.decode, "rb").read()
     else:
-        hello, data = capture(args.host, args.port, args.seconds, args.wait_connect)
+        hello, data = capture(args.host, args.port, args.seconds, args.wait_connect,
+                              args.hello)
         if args.out:
             with open(args.out, "wb") as f:
                 f.write(data)

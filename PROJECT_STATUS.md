@@ -27,7 +27,7 @@ Projeto: kernel determinístico em **C++20** para o STM32G474RE, evoluindo o MiR
 | 1 | Thread e TCB como classes fortemente tipadas | **Feito** (`rtos::Thread`, `enum class ThreadState`, `std::span` para pilhas) |
 | 1 | Semáforo com contador + fila de bloqueio (sem espera ativa) | **Feito** (`rtos::Semaphore`, fila FIFO intrusiva), verificado |
 | 1 | Rodar na placa sem HardFault/UsageFault | Verificado só no Renode; **placa não testada** |
-| 2 (20%) | Trace SystemView/Trace Compass via memória, ITM ou UART; eventos de troca de contexto, ISRs, semáforos e API; linha do tempo contínua | **Feito** (SystemView via LPUART1), verificado no Renode com host próprio. **Falta** conferir no aplicativo SystemView e na placa |
+| 2 (20%) | Trace SystemView/Trace Compass via memória, ITM ou UART; eventos de troca de contexto, ISRs, semáforos e API; linha do tempo contínua | **Feito** (SystemView via LPUART1), verificado no Renode com host próprio e no aplicativo SystemView 4.10b (pela ponte `tools/sysview_bridge.py`). **Falta** conferir na placa |
 | 3 (15%) | Produtor/consumidor em FIFO circular com semáforos (mutex + cheio + vazio), bloqueio passivo | **Feito** (`BoundedFifo`, `app_phase3.cpp`), verificado no Renode, inclusive pelo trace com os semáforos nomeados. Placa não testada |
 | 4 (20%) | Escalonador EDF + tarefa periódica *run-to-completion*, sem alocação dinâmica, base de tempo por software, portátil | **Feito**: EDF (+ RM para comparação), `PeriodicTask`, fila de temporizadores, `SoftTimer`. O núcleo não usa nenhum registrador do STM32 (só `OS_tickIsr` + relógio do *port*); o ELF não tem funções de *heap*. Verificado no Renode |
 | 5 (20%) | PIP (herança de deadline no EDF); trace sem e com protocolo (3 tarefas) | **Feito**: `rtos::Mutex` (PIP) e `app_phase5.cpp`, nas duas condições, verificado no Renode pelas métricas e pelo trace. A herança **transitiva** e os mutexes **aninhados** foram verificados por `app_phase6` / `run-pip-chain.ps1` |
@@ -36,7 +36,10 @@ Projeto: kernel determinístico em **C++20** para o STM32G474RE, evoluindo o MiR
 ## Decisões de projeto (25/11/2026)
 - **Fase 4:** escalonador **EDF** (deadline absoluto; prioridade dinâmica).
 - **Fase 5:** **PIP** adaptado ao EDF, ou seja, *herança de deadline*: quem detém o recurso herda o deadline mais próximo entre as tarefas bloqueadas nele.
-- **Fase 2:** **SEGGER SystemView** ao vivo **via UART** (LPUART1, a porta virtual do ST-LINK na placa, a 921 600 baud). No Renode, a UART é exposta em TCP 19111 (`CreateServerSocketTerminal`). O gravador **IP** do SystemView usa o mesmo protocolo (`SEGGER_SYSVIEW_REC`, como no exemplo oficial `COMM/IP`), então dispensa uma porta COM virtual. Isso foi verificado com um cliente próprio, mas **ainda não com o aplicativo SystemView**.
+- **Fase 2:** **SEGGER SystemView** ao vivo **via UART** (LPUART1, a porta virtual do ST-LINK na placa, a 921 600 baud). No Renode, a UART é exposta em TCP 19111 (`CreateServerSocketTerminal`). O SystemView se conecta pelo gravador **IP**, sem precisar de porta COM virtual.
+  - **Correção em 25/11/2026:** o SystemView 4.10b recusava a conexão (*Failed to receive target HELLO Message*). Um proxy de diagnóstico mostrou que, no modo IP, ele envia um hello de 32 bytes (`"SEGGER SystemView V4.10.02"`), que o `SEGGER_SYSVIEW_REC.c` não reconhece. Esse arquivo também só aceitava uma conexão por boot. O handshake agora é próprio (`sysview_uart.cpp`): aceita os dois formatos e reconexões.
+  - O SystemView também exige a resposta de 32 bytes num único `recv()`, e o Renode a entrega fatiada. Por isso o aplicativo se conecta pela ponte `tools/sysview_bridge.py`, na porta 19112.
+  - Verificado com o cliente próprio, nos dois formatos e com reconexão. **Confirmado pelo usuário no aplicativo SystemView 4.10b** (Renode + ponte, porta 19112), com os eventos da API nomeados.
 - Timestamp do trace calculado pelo SysTick (ciclos de CPU a 170 MHz), e não pelo DWT, para valer igual na placa e no Renode (onde o DWT do `.repl` roda a 72 MHz).
 - **Placa:** **não disponível.** Todo o desenvolvimento e a validação serão feitos no Renode. ⚠ O enunciado e a rubrica pedem execução na placa física (Fase 1, sincronia do trace na Fase 2, demonstração em sala). Será preciso conseguir uma placa antes da entrega.
 - **Fase 1:** threads na **PSP** e ISRs na **MSP** (o MiROS original usava só a MSP). Contexto de FPU salvo por thread via EXC_RETURN + *lazy stacking*. Preempção por tick opcional (`MIROS_PREEMPTIVE`, ligada por padrão).
@@ -54,8 +57,8 @@ Projeto: kernel determinístico em **C++20** para o STM32G474RE, evoluindo o MiR
 | Clock 170 MHz + SysTick 100 Hz | bsp.cpp | Verificado no Renode; não na placa |
 | Asserções (`Q_onAssert` grava módulo/linha; para em Debug) | bsp.cpp | Implementado (não exercitado) |
 | Emulação Renode 1.17 + GDB :3333 + VS Code | str-renode.resc, .vscode/ | Funcionando |
-| Trace SystemView: tarefas, ready/bloqueio, trocas de contexto, idle, ISR SysTick, API (yield/delay/wait/signal/tryWait) | Core/Inc/miros_trace.h, Core/Trace/*, ThirdParty/SEGGER | Implementado. Verificado no Renode com `tools/sysview_capture.py`; **não** verificado no aplicativo SystemView nem na placa |
-| Transporte LPUART1 921 600 baud, protocolo REC, comandos estendidos | Core/Trace/sysview_uart.cpp | Verificado no Renode (handshake, START, GET_MODULE) |
+| Trace SystemView: tarefas, ready/bloqueio, trocas de contexto, idle, ISR SysTick, API (yield/delay/wait/signal/tryWait) | Core/Inc/miros_trace.h, Core/Trace/*, ThirdParty/SEGGER | Implementado. Verificado no Renode com `tools/sysview_capture.py` e no aplicativo SystemView 4.10b; **não** verificado na placa |
+| Transporte LPUART1 921 600 baud, handshake próprio (hello UART "SV" e IP de 32 bytes, reconexão), comandos estendidos | Core/Trace/sysview_uart.cpp | Verificado no Renode com o cliente próprio (dois formatos, reconexão, START, GET_MODULE); aplicativo SystemView 4.10b: funcionando pela ponte |
 | `rtos::BoundedFifo<T, N>` (put/get bloqueantes, semáforos nomeados no trace) | Core/Inc/bounded_fifo.h | Implementado, verificado (Fase 3) |
 | Demo produtor/consumidor (2P/2C + supervisor, regimes cheio/vazio) | Core/App/app_phase3.cpp | Implementada, verificada nos dois modos |
 | Seleção de aplicação (`MIROS_APP` = 1, 3 ou 4) | Core/Inc/app.h, Core/App/, CMakeLists.txt | Implementada |

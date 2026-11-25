@@ -1,5 +1,26 @@
 # CHANGELOG
 
+## 2026-11-25 — Conexão com o aplicativo SystemView (gravador IP)
+### Corrigido
+- O SystemView 4.10b falhava com *Failed to receive target HELLO Message*. No modo IP, ele envia um hello de 32 bytes (`"SEGGER SystemView V4.10.02"` + zeros), e o `SEGGER_SYSVIEW_REC.c` só reconhece o `"SV"` curto. Diagnosticado com um proxy TCP que registrou o tráfego.
+- O `SEGGER_SYSVIEW_REC.c` só aceitava um handshake por boot, e uma segunda conexão falhava até reiniciar o Renode.
+
+### Alterado
+- `Core/Trace/sysview_uart.cpp`: máquina de estados de handshake própria. Aceita os hellos curto (UART) e longo (IP) e responde no mesmo formato. Reconexão: novo hello → `SEGGER_SYSVIEW_Stop()` + descarte do buffer. Depois do `STOP`, não transmite até um novo hello.
+- `CMakeLists.txt`: `SEGGER_SYSVIEW_REC.c` deixa de ser compilado. `ThirdParty/` continua sem edição.
+- `tools/sysview_capture.py`: opção `--hello ip|uart` (padrão `ip`); esvazia a conexão antes do hello e depois do STOP.
+- `tests/run-phase2.ps1`: duas sessões, com as verificações de handshake e de `INIT` reenviado na reconexão. A 1ª usa o hello UART direto no Renode; a 2ª usa o hello IP e passa pela ponte. Resultados: app 5 com 16/16 OK, app 1 com 13/13 OK; Fase 1 com 14/14 OK.
+
+### Adicionado
+- `tools/sysview_bridge.py`: ponte SystemView (porta 19112) ↔ Renode (19111). Mesmo com o hello certo, o SystemView 4.10 ainda falhava: ele lê a resposta de 32 bytes com um único `recv()`, e o Renode a entrega fatiada (o proxy registrou `"S"` e depois 31 bytes).
+  - Enviar a resposta em rajada pelo firmware não resolveu (0/20 num teste que imita o SystemView); com a ponte, 20/20.
+  - A ponte também envia STOP e fecha a conexão de forma ordenada ao desconectar. Um RST do SystemView fazia o Renode parar de escutar na porta 19111.
+- `.vscode/tasks.json`: tarefa "SystemView: ponte para o Renode".
+- Com a ponte, o SystemView conectou, mas a gravação parava depois de ~30 ms. No modo IP, cada comando vem precedido do tamanho (`01 01` = START, `02 80 00` = GET_MODULE 0), e o alvo lia o `02` como STOP.
+  - A ponte agora remove o prefixo; a opção `-v` registra os comandos.
+  - O `sysview_capture.py --hello ip` passou a enviar os comandos com prefixo, como o SystemView. Os testes anteriores não pegavam o problema porque o cliente mandava os comandos sem prefixo. Com o protocolo real: app 5 com 16/16 OK, app 1 com 13/13 OK.
+- `Core/Trace/SEGGER_SYSVIEW_Conf.h`: `SEGGER_SYSVIEW_MAX_STRING_LEN` passou para 384 (o padrão é 128). A descrição do módulo MiROS (~330 caracteres) era truncada, e o SystemView mostrava os eventos 5..10 (Job, Mutex, PIP) como "Function #5xx". O buffer é estático, então o custo é de +256 B de RAM global. O `run-phase2.ps1` agora exige a descrição completa, até `10 PIP_restore`.
+
 ## 2026-11-25 — Repositório remoto
 - Criado o repositório privado https://github.com/GuiMarangoni/Projeto-Final-STR (remoto `origin`) e enviado o histórico completo.
 - `CLAUDE.md`: seção de Git atualizada com o remoto.

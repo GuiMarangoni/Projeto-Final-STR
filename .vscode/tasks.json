@@ -34,6 +34,15 @@
           "endsPattern": "GDB server with all CPUs started on port"
         }
       }
+    },
+    {
+      "label": "SystemView: ponte para o Renode",
+      "detail": "No SystemView: Target > Recorder Configuration > IP, 127.0.0.1, porta 19112 (o Renode precisa estar rodando, após 'start')",
+      "type": "shell",
+      "options": { "cwd": "${workspaceFolder}" },
+      "command": "python -I tools/sysview_bridge.py",
+      "isBackground": true,
+      "problemMatcher": []
     }
   ]
 }

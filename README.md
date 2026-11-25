@@ -399,22 +399,38 @@ protocolo" do enunciado. `MIROS_PIP=1` usa o `rtos::Mutex`.
 ### 8.2 Transporte e temporização
 
 - **UART:** LPUART1 (PA2/PA3, que é a porta COM virtual do ST-LINK/V3E), 921 600 baud, um byte
-  por interrupção, protocolo `SEGGER_SYSVIEW_REC`. A ISR da LPUART **não** é registrada no trace,
-  para evitar realimentação.
+  por interrupção. A ISR da LPUART **não** é registrada no trace, para evitar realimentação.
+- **Handshake próprio** (em `sysview_uart.cpp`, no lugar do `SEGGER_SYSVIEW_REC.c` da SEGGER):
+  - aceita o *hello* curto `"SV"` + versão (gravador UART) e o de 32 bytes
+    `"SEGGER SystemView Vx.yy.zz"` (gravador IP do SystemView 4.x); o `SEGGER_SYSVIEW_REC.c` só
+    entendia o primeiro, e o SystemView 4.10 recusava a conexão (*Failed to receive target HELLO
+    Message*);
+  - aceita um novo *hello* a qualquer momento: o trace anterior é parado e descartado, e o
+    `START` do novo host gera de novo a inicialização. Assim o SystemView reconecta sem reiniciar
+    o alvo;
+  - depois do `STOP`, o alvo não transmite mais nada até o próximo *hello*.
 - **Comandos do host:** os de 2 bytes (por exemplo, `GET_MODULE`) são retidos até chegar o
   parâmetro. Sem isso, o SystemView processaria o comando pela metade.
 - **Timestamp:** em ciclos de CPU (170 MHz), calculado pelo SysTick, e não pelo DWT. Assim ele é
   igual na placa e no Renode.
 - ***Lock* do RTT por PRIMASK:** o padrão da SEGGER, por BASEPRI, não mascara o SysTick, que tem
   prioridade 0.
-- **Renode:** a LPUART1 é exposta na porta TCP **19111**. O gravador **IP** do SystemView usa o
-  mesmo protocolo REC.
-  - No SystemView: *Target → Recorder Configuration → IP*, endereço `127.0.0.1`, porta `19111`.
+- **Renode:** a LPUART1 é exposta na porta TCP **19111**, e o SystemView se conecta pelo gravador
+  **IP** por meio da ponte [`tools/sysview_bridge.py`](tools/sysview_bridge.py), na porta **19112**.
+  O SystemView lê o *hello* de 32 bytes com uma única leitura do socket, mas a UART emulada o
+  entrega fatiado em vários pacotes TCP. A ponte junta a resposta, repassa os dados do alvo sem
+  alteração, tira dos comandos do SystemView o byte de tamanho que o gravador IP põe antes de
+  cada um (o alvo usa o protocolo da UART, sem esse prefixo) e, ao desconectar, envia `STOP` e fecha a conexão de forma ordenada (um *reset* faz o Renode
+  parar de aceitar conexões).
+  - Rode `python tools/sysview_bridge.py` (ou a tarefa do VS Code "SystemView: ponte para o
+    Renode") com o Renode já em execução.
+  - No SystemView: *Target → Recorder Configuration → IP*, endereço `127.0.0.1`, porta `19112`.
   - Na placa: *Recorder* **UART**, a porta COM do ST-LINK, a 921 600 baud.
 
 **Validação sem o aplicativo:** [`tools/sysview_capture.py`](tools/sysview_capture.py) implementa
-o lado host do protocolo (handshake, START, pedido de módulos) e decodifica os pacotes. Os testes
-verificam:
+o lado host do protocolo (handshake nos dois formatos, START, pedido de módulos) e decodifica os
+pacotes. Os testes fazem duas sessões seguidas (*hello* UART e depois *hello* IP, testando a
+reconexão) e verificam:
 - ausência de pacotes `OVERFLOW` (nenhuma perda);
 - presença de todas as tarefas e da ISR do SysTick a 100 Hz;
 - coerência do tempo do alvo.

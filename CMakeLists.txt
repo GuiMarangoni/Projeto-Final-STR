@@ -46,9 +46,11 @@ set(SEGGER_DIR ${CMAKE_SOURCE_DIR}/ThirdParty/SEGGER)
 set(TRACE_SOURCES "")
 if(MIROS_TRACE)
     file(GLOB TRACE_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/Core/Trace/*.cpp)
+    # O handshake com o host fica em Core/Trace/sysview_uart.cpp (aceita o
+    # hello do gravador IP e reconexões); Sample/COMM/SEGGER_SYSVIEW_REC.c
+    # não é mais compilado.
     set(SEGGER_SOURCES
         ${SEGGER_DIR}/SystemView/SYSVIEW/SEGGER_SYSVIEW.c
-        ${SEGGER_DIR}/SystemView/Sample/COMM/SEGGER_SYSVIEW_REC.c
         ${SEGGER_DIR}/RTT/RTT/SEGGER_RTT.c
     )
     # código de terceiros: sem warnings próprios (não é editado)
