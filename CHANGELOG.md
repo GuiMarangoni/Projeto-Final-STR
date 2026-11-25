@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 2026-11-25 — Repositório remoto
+- Criado o repositório privado https://github.com/GuiMarangoni/Projeto-Final-STR (remoto `origin`) e enviado o histórico completo.
+- `CLAUDE.md`: seção de Git atualizada com o remoto.
+
 ## 2026-11-25 — README técnico
 ### Adicionado
 - `README.md`: estado por fase, compilação e testes, arquitetura em camadas, TCB e máquina de estados, diagrama da pilha e da troca de contexto (PendSV/FPU), semáforo e FIFO, modelo de temporização independente e EDF/RM, modelagem do PIP (herança de deadline, transitiva), instrumentação SystemView, análise das linhas do tempo (EDF × RM; inversão sem e com PIP; cadeia transitiva), resumo dos testes, limitações, declaração de uso de IA generativa e licenças.

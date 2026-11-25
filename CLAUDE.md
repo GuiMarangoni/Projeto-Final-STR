@@ -172,7 +172,11 @@ Fase 2 (trace): `powershell -ExecutionPolicy Bypass -File tests/run-phase2.ps1 -
 - Nova ISR de aplicação: chame `rtos::trace::isrEnter()`/`isrExit()` nela, para aparecer no trace. Novo evento de API: acrescente-o a `trace::Api`, `API_COUNT` e à string do módulo em `miros_trace_sysview.cpp`.
 - Chamadas bloqueantes (`OS_delay`, `OS_yield`, `Semaphore::wait`) não podem vir de ISR, da idle nem com interrupções desabilitadas. Todas têm `Q_REQUIRE`. `OS_delay(0)` é rejeitado.
 - `Semaphore::signal()` e `tryWait()` podem ser chamados de ISR.
-- Git: repositório local na branch `main`, autor "GuiMarangoni" (configurado só neste repo). **Sem commits ou pushes sem autorização do usuário.** Nunca versionar binários (.elf/.hex/.bin/.o/build/): o enunciado tira 2 pontos.
+- Git: branch `main`, autor "GuiMarangoni" (configurado só neste repo).
+  - Remoto `origin` = **https://github.com/GuiMarangoni/Projeto-Final-STR**, um repositório **privado** criado em 25/11/2026 com o `gh` (conta GuiMarangoni já autenticada).
+  - Para a entrega oficial, o enunciado cita a plataforma da disciplina (`codigos.ufsc.br`). Se for exigida, adicione-a como um segundo remoto.
+  - **Sem commits ou pushes sem autorização do usuário.**
+  - Nunca versionar binários (.elf/.hex/.bin/.o/build/): o enunciado tira 2 pontos.
 - Atualizar `PROJECT_STATUS.md` e `CHANGELOG.md` a cada mudança relevante.
 - O enunciado exige declarar o uso de IA generativa (modelo e como foi usada) no README. Os autores precisam saber explicar todo o código.
 
