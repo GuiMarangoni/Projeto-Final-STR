@@ -28,8 +28,11 @@ file(GLOB APP_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_SOURCE_DIR}/Core/Startup/*.s
 )
 
-# Aplicação de demonstração (Core/App/app_phase<N>.cpp): 1 = Fase 1, 3 = Fase 3
-set(MIROS_APP 3 CACHE STRING "Aplicação de demonstração (1 ou 3)")
+# Aplicação de demonstração (Core/App/app_phase<N>.cpp): 1, 3 ou 4
+set(MIROS_APP 4 CACHE STRING "Aplicação de demonstração (1, 3 ou 4)")
+
+# Política de tempo real: 1 = EDF (padrão), 0 = Rate Monotonic (comparação)
+set(MIROS_SCHED_EDF 1 CACHE STRING "Escalonador de tempo real: 1 = EDF, 0 = RM")
 file(GLOB HAL_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_SOURCE_DIR}/Drivers/STM32G4xx_HAL_Driver/Src/*.c
 )
@@ -75,6 +78,7 @@ target_compile_definitions(${TARGET_NAME} PRIVATE
     MIROS_PREEMPTIVE=${MIROS_PREEMPTIVE}
     MIROS_TRACE=$<BOOL:${MIROS_TRACE}>
     MIROS_APP=${MIROS_APP}
+    MIROS_SCHED_EDF=${MIROS_SCHED_EDF}
     $<$<CONFIG:Debug>:DEBUG>
 )
 

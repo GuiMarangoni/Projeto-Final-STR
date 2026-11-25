@@ -62,7 +62,11 @@ function Invoke-RenodeRead {
     $resc = @('logLevel 3', ('emulation RunFor "00:00:{0:D2}"' -f $Seconds))
     foreach ($k in $Vars.Keys) {
         $v = $Vars[$k]
-        if ($v -is [array]) { $base = $sym[$v[0]]; $off = $v[1] } else { $base = $sym[$v]; $off = 0 }
+        if ($v -is [array]) {
+            # cuidado: @('x', $a + 4) vira ('x', $a) + 4 no PowerShell; use @('x', ($a + 4))
+            if ($v.Count -ne 2) { throw "variável '$k': esperado @('símbolo', offset), recebido $($v.Count) elementos" }
+            $base = $sym[$v[0]]; $off = $v[1]
+        } else { $base = $sym[$v]; $off = 0 }
         if ($null -eq $base) { throw "símbolo não encontrado no ELF: $v" }
         $resc += "echo `"VAL $k`""
         $resc += ('sysbus ReadDoubleWord 0x{0:X8}' -f ($base + $off))

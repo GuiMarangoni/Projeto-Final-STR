@@ -36,7 +36,8 @@ constexpr unsigned CAUSE_SEMAPHORE = 2U;
  * Os IDs seguem trace::Api. */
 SEGGER_SYSVIEW_MODULE apiModule = {
     "M=MiROS, 0 OS_yield, 1 OS_delay ticks=%u, 2 Sem_wait sem=%x, "
-    "3 Sem_signal sem=%x, 4 Sem_tryWait sem=%x",
+    "3 Sem_signal sem=%x, 4 Sem_tryWait sem=%x, 5 Job job=%u, "
+    "6 DEADLINE_MISS late_us=%u",
     API_COUNT,  /* NumEvents   */
     0U,         /* EventOffset (atribuído pelo SystemView) */
     nullptr,    /* pfSendModuleDesc */
@@ -77,7 +78,9 @@ void sendTaskList() {
         SEGGER_SYSVIEW_TASKINFO info{};
         info.TaskID     = taskId(t);
         info.sName      = t->name();
-        info.Prio       = t->id();
+        /* "Prio" no SystemView: período (ticks) das threads de tempo real;
+         * 0 para threads comuns (round-robin) */
+        info.Prio       = t->isRealTime() ? t->period() : 0U;
         info.StackBase  = reinterpret_cast<U32>(stk.data());
         info.StackSize  = static_cast<U32>(stk.size_bytes());
         info.StackUsage = static_cast<U32>((stk.size() - t->stackFreeWords()) * 4U);

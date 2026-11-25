@@ -19,7 +19,7 @@
 param(
     [int] $Seconds = 15,
     [int] $Port = 19111,
-    [ValidateSet(1, 3)] [int] $App = 1,
+    [ValidateSet(1, 3, 4)] [int] $App = 1,
     [string] $Python = "python"
 )
 
@@ -53,14 +53,14 @@ $st = Get-Content "$bd/trace.json" -Raw -Encoding UTF8 | ConvertFrom-Json
 $ev = $st.events
 function Get-Ev($name) { $v = $ev.$name; if ($null -eq $v) { 0 } else { [int64]$v } }
 $names = @($st.tasks.PSObject.Properties | ForEach-Object { $_.Value.name })
-$expected = if ($App -eq 1) { 'ping', 'pong', 'worker', 'ticker', 'waiter', 'fpuA', 'fpuB' } else { 'producerA', 'producerB', 'consumerA', 'consumerB', 'supervisor' }
+$expected = switch ($App) { 1 { 'ping', 'pong', 'worker', 'ticker', 'waiter', 'fpuA', 'fpuB' } 3 { 'producerA', 'producerB', 'consumerA', 'consumerB', 'supervisor' } 4 { 'tau1', 'tau2', 'tau3', 'background', 'reporter' } }
 $missing = @($expected | Where-Object { $names -notcontains $_ })
 $sim = [double]$st.sim_seconds
 $sysTick = if ($st.isr_ids.'15') { [int64]$st.isr_ids.'15' } else { 0 }
 $apiIds = @($st.api_events.PSObject.Properties | ForEach-Object { [int]$_.Name })
 $moduleOk = @($st.modules | Where-Object { $_.desc -like 'M=MiROS*' }).Count -gt 0
 # API esperada: app 1 usa yield(0), delay(1), wait(2), signal(3); app 3 não usa yield
-$apiExpected = if ($App -eq 1) { @(0, 1, 2, 3) } else { @(1, 2, 3) }
+$apiExpected = switch ($App) { 1 { @(0, 1, 2, 3) } 3 { @(1, 2, 3) } 4 { @(2, 3, 5) } }   # 5 = Job (PeriodicTask)
 $resNames = @($st.resources.PSObject.Properties | ForEach-Object { $_.Value })
 
 $checks = @(
@@ -79,5 +79,12 @@ $checks = @(
 if ($App -eq 3) {
     $fifoNames = 'fifo.notFull', 'fifo.notEmpty', 'fifo.mutex'
     $checks += @{ n = 'semáforos da FIFO nomeados'; ok = (($fifoNames | Where-Object { $resNames -notcontains $_ }).Count -eq 0); v = ($resNames -join ',') }
+}
+if ($App -eq 4) {
+    $missCount = if ($st.api_events.'6') { [int64]$st.api_events.'6' } else { 0 }
+    $checks += @{ n = 'EDF: nenhum DEADLINE_MISS'; ok = ($missCount -eq 0); v = "$missCount eventos" }
+    $jobCount = if ($st.api_events.'5') { [int64]$st.api_events.'5' } else { 0 }
+    # tau1 20/s + tau2 12,5/s + tau3 5/s = 37,5 jobs por segundo
+    $checks += @{ n = 'jobs periódicos ~37,5/s'; ok = ($sim -gt 0 -and [math]::Abs($jobCount / $sim - 37.5) -le 3); v = ('{0} jobs ({1:N1}/s)' -f $jobCount, ($jobCount / [math]::Max($sim, 0.001))) }
 }
 exit (Show-TestChecks $checks -NameWidth 30)

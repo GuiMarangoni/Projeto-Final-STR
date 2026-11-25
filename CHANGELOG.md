@@ -1,5 +1,24 @@
 # CHANGELOG
 
+## 2026-11-25 — Fase 4: tarefas periódicas e escalonador EDF
+### Adicionado
+- **Base de tempo por software:** fila de temporizadores (`TimerNode`) ordenada por instante absoluto, disparada por `OS_tickIsr()`; `OS_sleepUntil()`; comparação de tempo tolerante ao *wrap*.
+- **Escalonador de tempo real:** EDF (padrão) ou RM (`MIROS_SCHED_EDF=0`), com precedência sobre as threads comuns (que continuam em round-robin); preempção imediata quando a thread acordada é mais urgente.
+- `rtos::PeriodicTask`: *run-to-completion*, ativação absoluta, deadline relativo, *offset* e estatísticas (jobs, perdas, resposta máxima, atraso máximo).
+- `rtos::SoftTimer`: temporizador de software (único ou periódico) com callback na ISR do tick.
+- Tempo de CPU por thread (`Thread::cpuCycles`), `OS_getCycles()` e `OS_cyclesPerTick()`.
+- `Thread::start(handler(void*), arg, ...)`: argumento entregue em R0.
+- Eventos de trace `Job` (com o tempo de resposta no retorno) e `DEADLINE_MISS`; no SystemView, o campo de prioridade mostra o período das tarefas de tempo real.
+- `Core/App/app_phase4.cpp`: τ1/τ2/τ3 (U = 96,25%), mais as threads `background` e `reporter` (acordada por `SoftTimer`).
+- `tests/run-phase4.ps1`: testes de EDF (19 verificações) e RM (8, controle negativo).
+
+### Alterado
+- `Core/Src/miros.cpp`: o `OS_delay` passou a usar a fila de temporizadores (antes, cada tick varria todas as threads). O antigo campo `timeout_` foi substituído por `sleepTimer_`. O escalonador foi reescrito.
+- `Core/Inc/miros_port.h` e `Core/Src/miros_port_cm4f.cpp`: `initStackFrame(top, entry, arg)` e relógio sub-tick (`cyclesPerTick`, `subTickCycles`, `tickPending`).
+- `CMakeLists.txt`: `MIROS_APP` passa a ter padrão 4; nova opção `MIROS_SCHED_EDF`.
+- `tests/run-phase2.ps1`: aceita `-App 4` (verifica a ausência de `DEADLINE_MISS` e a taxa de jobs).
+- `tests/RenodeTest.psm1`: valida o formato `@('símbolo', offset)`.
+
 ## 2026-11-25 — Fase 3: produtor/consumidor
 ### Adicionado
 - `Core/Inc/bounded_fifo.h`: `rtos::BoundedFifo<T, N>`, buffer circular com os semáforos notFull, notEmpty e mutex; `nameForTrace()`.

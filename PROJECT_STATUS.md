@@ -1,10 +1,13 @@
 # PROJECT_STATUS — str-miros-stm32
 
-_Última atualização: 25/11/2026 (Fase 3 implementada e validada no Renode; ainda não commitada)_
+_Última atualização: 25/11/2026 (Fase 4 implementada e validada no Renode; ainda não commitada)_
 
 ## Estado atual
 - **Fase 1** commitada (`1e9dfdd`): o TCB virou classe, há `yield()`, um semáforo com fila FIFO e um PendSV `extern "C"`/`naked` com suporte a FPU (threads na PSP), com o kernel dividido em núcleo, *port* e BSP.
-- **Fase 3** implementada: `rtos::BoundedFifo<T, N>` (buffer circular com 3 semáforos) e a demo com 2 produtores e 2 consumidores, que alterna entre buffer cheio e buffer vazio. Passa no teste automatizado nos modos preemptivo e cooperativo, sem perda, desordem ou corrupção de itens, e com o bloqueio passivo observado nos dois casos.
+- **Fase 4** implementada: base de tempo por software (fila de temporizadores sobre o tick global), escalonador **EDF** (ou RM, por opção) com precedência sobre as threads comuns, `rtos::PeriodicTask` (*run-to-completion*, ativação absoluta, estatísticas de deadline), `rtos::SoftTimer` e tempo de CPU por thread.
+  - Com U = 96,25%, o EDF não perde nenhum deadline e mede a utilização exata de cada tarefa.
+  - O RM perde deadlines em τ2 com resposta máxima de 85,1 ms, exatamente o valor da análise teórica.
+- **Fase 3** commitada (`f90ff1f`): `rtos::BoundedFifo<T, N>` (buffer circular com 3 semáforos) e a demo com 2 produtores e 2 consumidores, que alterna entre buffer cheio e buffer vazio. Passa no teste automatizado nos modos preemptivo e cooperativo, sem perda, desordem ou corrupção de itens, e com o bloqueio passivo observado nos dois casos.
 - **Fase 2** commitada (`5d61cf8`): o kernel está instrumentado com SEGGER SystemView, e o trace é transmitido ao vivo pela LPUART1. No Renode a UART fica exposta em TCP (porta 19111), e o teste automatizado com um host próprio que fala o protocolo do SystemView passa: nenhuma perda, todas as tarefas, ISR do SysTick, trocas de contexto e eventos de API.
 - **Pendências:**
   - **conferir a visualização no aplicativo SEGGER SystemView**, que ainda não está instalado e precisa ser instalado pelo usuário, porque exige aceitar a licença;
@@ -22,7 +25,7 @@ Projeto: kernel determinístico em **C++20** para o STM32G474RE, evoluindo o MiR
 | 1 | Rodar na placa sem HardFault/UsageFault | Verificado só no Renode; **placa não testada** |
 | 2 (20%) | Trace SystemView/Trace Compass via memória, ITM ou UART; eventos de troca de contexto, ISRs, semáforos e API; linha do tempo contínua | **Feito** (SystemView via LPUART1), verificado no Renode com host próprio. **Falta** conferir no aplicativo SystemView e na placa |
 | 3 (15%) | Produtor/consumidor em FIFO circular com semáforos (mutex + cheio + vazio), bloqueio passivo | **Feito** (`BoundedFifo`, `app_phase3.cpp`), verificado no Renode, inclusive pelo trace com os semáforos nomeados. Placa não testada |
-| 4 (20%) | Escalonador EDF + tarefa periódica *run-to-completion*, sem alocação dinâmica, base de tempo por software, portátil | **Falta**. Base pronta: `OS_tickIsr()` genérico, núcleo separado do *port* |
+| 4 (20%) | Escalonador EDF + tarefa periódica *run-to-completion*, sem alocação dinâmica, base de tempo por software, portátil | **Feito**: EDF (+ RM para comparação), `PeriodicTask`, fila de temporizadores, `SoftTimer`. O núcleo não usa nenhum registrador do STM32 (só `OS_tickIsr` + relógio do *port*); o ELF não tem funções de *heap*. Verificado no Renode |
 | 5 (20%) | PIP (herança de deadline no EDF); trace sem e com protocolo (3 tarefas) | **Falta** |
 | Entrega | Git sem binários, README técnico, slides, declaração de uso de IA generativa | Git: **feito** (local, `main`). README e slides: **faltam** |
 
@@ -51,7 +54,12 @@ Projeto: kernel determinístico em **C++20** para o STM32G474RE, evoluindo o MiR
 | Transporte LPUART1 921 600 baud, protocolo REC, comandos estendidos | Core/Trace/sysview_uart.cpp | Verificado no Renode (handshake, START, GET_MODULE) |
 | `rtos::BoundedFifo<T, N>` (put/get bloqueantes, semáforos nomeados no trace) | Core/Inc/bounded_fifo.h | Implementado, verificado (Fase 3) |
 | Demo produtor/consumidor (2P/2C + supervisor, regimes cheio/vazio) | Core/App/app_phase3.cpp | Implementada, verificada nos dois modos |
-| Seleção de aplicação (`MIROS_APP` = 1 ou 3) | Core/Inc/app.h, Core/App/, CMakeLists.txt | Implementada |
+| Seleção de aplicação (`MIROS_APP` = 1, 3 ou 4) | Core/Inc/app.h, Core/App/, CMakeLists.txt | Implementada |
+| Fila de temporizadores (tempo por software), `OS_sleepUntil`, `SoftTimer` | miros.h/.cpp | Implementada, verificada (delays das Fases 1 e 3; reporter a 1 s na Fase 4) |
+| Escalonador EDF / RM (`MIROS_SCHED_EDF`) + round-robin para threads comuns | miros.cpp `Kernel::sched/wake` | Implementado, verificado (Fase 4) |
+| `PeriodicTask` (ativação absoluta, deadline, estatísticas) | miros.h/.cpp | Implementada, verificada |
+| Tempo de CPU por thread (`cpuCycles`, `OS_getCycles`) | miros.cpp, miros_port.h | Implementado, verificado (CPU medida = C/T) |
+| Demo de tarefas periódicas (τ1..τ3, U = 96,25%) | Core/App/app_phase4.cpp | Implementada, verificada com EDF e RM |
 
 ## Problemas conhecidos
 - **A1 (parcial):** `HAL_Init()` não é chamado: `HAL_GetTick()` fica parado durante a configuração do clock, e os retornos de `HAL_RCC_*Config` são ignorados. Na placa, se o PLL falhar, o tick fica errado sem aviso. No Renode, `HAL_RCC_ClockConfig` retorna erro (latência da flash não emulada), sem efeito na demo.
@@ -86,6 +94,17 @@ Projeto: kernel determinístico em **C++20** para o STM32G474RE, evoluindo o MiR
   - 1530 ISRs do SysTick (100,0/s) e 10 015 trocas de contexto, com ready e bloqueio balanceados (4151/4151).
   - Eventos de API: yield 4258, delay 150, wait 3924, signal 3924.
   - As 7 tarefas aparecem pelo nome, e o módulo "MiROS" é descrito.
+- **Fase 4 — `tests/run-phase4.ps1`** (10 s simulados): EDF 19/19 e RM 8/8.
+
+  | Tarefa (T/C) | EDF: jobs / perdas / resp.máx / CPU | RM: perdas / resp.máx |
+  |---|---|---|
+  | τ1 (50/25 ms) | 184 / 0 / 35,2 ms / 500 ‰ | 0 / **25,0 ms** (= C) |
+  | τ2 (80/35 ms) | 115 / 0 / 65,1 ms / 437 ‰ | **46** / **85,1 ms** (análise: 85 ms) |
+  | τ3 (200/5 ms) | 46 / 0 / 185,3 ms / 25 ‰ | 23 / 235,2 ms |
+  | fundo (thread comum) | 36 ‰ (sobra teórica 37,5 ‰) | — |
+
+  - **Trace da app 4:** 13/13, 0 OVERFLOW, 0 `DEADLINE_MISS` e 36,6 jobs/s (teórico 37,5).
+  - **Regressão com o kernel novo** (fila de temporizadores e novo escalonador): Fase 1 com 14/14 e 13/13, Fase 3 com 16/16 e 16/16, trace das apps 1 e 3 com 11/11 e 12/12.
 - **Fase 3 — `tests/run-phase3.ps1`** (10 s simulados): 16/16 OK nos modos preemptivo e cooperativo.
   - 422 itens produzidos e 414 consumidos; a diferença de 8 é o conteúdo do buffer.
   - 0 erros de ordem e 0 de corrupção; 4 trocas de regime; ocupação máxima de 8.
@@ -107,11 +126,12 @@ GNU Arm toolchain (MSYS2 ucrt64, GCC 16.1), CMake + Ninja, gdb-multiarch, Renode
 - 25/11/2026: `git init` + commit inicial (`294c05f`).
 - 25/11/2026: **Fase 1** commitada (`1e9dfdd`).
 - 25/11/2026: **Fase 2** commitada (`5d61cf8`).
-- 25/11/2026: **Fase 3** (ver CHANGELOG): `BoundedFifo`, app produtor/consumidor, seleção de app, módulo comum de testes.
+- 25/11/2026: **Fase 3** commitada (`f90ff1f`).
+- 25/11/2026: **Fase 4** (ver CHANGELOG): fila de temporizadores, EDF/RM, `PeriodicTask`, `SoftTimer`, tempo de CPU por thread.
 
 ## Próximas tarefas recomendadas
-1. Commit da Fase 3 (com autorização).
-2. Instalar o SEGGER SystemView e conferir a linha do tempo ao vivo (recorder IP 127.0.0.1:19111), com as apps 1 e 3.
-3. Fase 4: EDF + tarefas periódicas com ativação absoluta (base de tempo por software).
-4. Fase 5: PIP (herança de deadline) + demo de inversão de prioridade.
-5. README técnico e declaração de uso de IA generativa.
+1. Commit da Fase 4 (com autorização).
+2. Instalar o SEGGER SystemView e conferir a linha do tempo ao vivo (recorder IP 127.0.0.1:19111), com as apps 1, 3 e 4. Comparar EDF × RM no trace.
+3. Fase 5: `rtos::Mutex` com PIP (herança de deadline no EDF) + demo de inversão de prioridade (3 tarefas) com e sem protocolo.
+4. README técnico (arquitetura, diagramas de pilha/contexto, temporização, análise do trace) e declaração de uso de IA generativa.
+5. Slides da apresentação.

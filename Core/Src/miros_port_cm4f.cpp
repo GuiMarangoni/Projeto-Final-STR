@@ -54,20 +54,20 @@ void init() {
     FPU->FPCCR |= (FPU_FPCCR_ASPEN_Msk | FPU_FPCCR_LSPEN_Msk);
 }
 
-uint32_t *initStackFrame(uint32_t *stackTop, ThreadHandler handler) {
+uint32_t *initStackFrame(uint32_t *stackTop, uint32_t entry, void *arg) {
     /* AAPCS: pilha alinhada em 8 bytes */
     auto *sp = reinterpret_cast<uint32_t *>(
         reinterpret_cast<uintptr_t>(stackTop) & ~static_cast<uintptr_t>(7U));
 
     /* frame de exceção (desempilhado pelo hardware no retorno) */
     *(--sp) = XPSR_THUMB;                                          /* xPSR */
-    *(--sp) = reinterpret_cast<uint32_t>(handler) & ~1U;           /* PC   */
+    *(--sp) = entry & ~1U;                                         /* PC   */
     *(--sp) = reinterpret_cast<uint32_t>(&threadReturnTrap);       /* LR   */
     *(--sp) = 0x0000000CU;                                         /* R12  */
     *(--sp) = 0x00000003U;                                         /* R3   */
     *(--sp) = 0x00000002U;                                         /* R2   */
     *(--sp) = 0x00000001U;                                         /* R1   */
-    *(--sp) = 0x00000000U;                                         /* R0   */
+    *(--sp) = reinterpret_cast<uint32_t>(arg);                     /* R0 = arg */
 
     /* contexto salvo por software (desempilhado pelo PendSV) */
     *(--sp) = EXC_RETURN_THREAD_PSP;                               /* EXC_RETURN */

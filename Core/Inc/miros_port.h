@@ -49,8 +49,22 @@ inline bool irqEnabled() {
 void init();
 
 /* Monta o frame inicial de uma thread no topo da pilha e devolve o
- * stack pointer a ser salvo no TCB. */
-uint32_t *initStackFrame(uint32_t *stackTop, ThreadHandler handler);
+ * stack pointer a ser salvo no TCB. 'arg' é entregue em R0 (1º parâmetro
+ * de 'entry'); para handlers sem parâmetro ele é simplesmente ignorado. */
+uint32_t *initStackFrame(uint32_t *stackTop, uint32_t entry, void *arg);
+
+/* ---- relógio de alta resolução (sub-tick) a partir do temporizador ----
+ * O kernel calcula: ciclos = ticks * cyclesPerTick() + subTickCycles(),
+ * somando 1 tick se tickPending() (interrupção do tick ainda não atendida). */
+inline uint32_t cyclesPerTick() {
+    return SysTick->LOAD + 1U;
+}
+inline uint32_t subTickCycles() {
+    return SysTick->LOAD - SysTick->VAL;     /* SysTick conta para baixo */
+}
+inline bool tickPending() {
+    return (SCB->ICSR & SCB_ICSR_PENDSTSET_Msk) != 0U;
+}
 
 } // namespace rtos::port
 

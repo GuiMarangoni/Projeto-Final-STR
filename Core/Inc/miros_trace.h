@@ -30,8 +30,11 @@ enum class Api : uint32_t {
     SemWait    = 2,   /* parâmetro: endereço do semáforo */
     SemSignal  = 3,
     SemTryWait = 4,
+    JobStart   = 5,   /* PeriodicTask: início do job (nº do job); o retorno
+                         traz o tempo de resposta em µs */
+    DeadlineMiss = 6, /* PeriodicTask: job terminou após o deadline (atraso µs) */
 };
-inline constexpr uint32_t API_COUNT = 5U;
+inline constexpr uint32_t API_COUNT = 7U;
 
 #if MIROS_TRACE
 

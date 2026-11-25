@@ -32,9 +32,13 @@
  * Núcleo portátil do kernel (independe do hardware). O código específico
  * do Cortex-M4F está em miros_port_cm4f.cpp; o da placa, em bsp.cpp.
  *
- * Fase 1 (extensões): TCB como classe, yield() cooperativo, semáforo com
- * fila FIFO de bloqueio, estados explícitos de thread e preempção por tick
- * opcional (MIROS_PREEMPTIVE). Escalonamento: round-robin entre prontas.
+ * Fase 1: TCB como classe, yield() cooperativo, semáforo com fila FIFO de
+ *         bloqueio, estados explícitos e preempção por tick opcional.
+ * Fase 4: base de tempo por software — fila de temporizadores ordenada por
+ *         instante absoluto (ticks), processada pela rotina genérica de
+ *         tick; escalonador EDF (ou RM) para threads de tempo real com
+ *         round-robin entre as threads comuns; tarefas periódicas e
+ *         contabilização do tempo de CPU por thread.
  */
 #include <cstddef>
 #include <cstdint>
@@ -57,30 +61,46 @@ Thread * volatile OS_next = nullptr;
 namespace {
 constexpr uint32_t STACK_FILL = 0xDEADBEEFU;
 Thread idleThread;
+
+/* Comparação de instantes em ticks tolerante ao "wrap" do contador de 32
+ * bits: válida enquanto as diferenças forem menores que 2^31 ticks. */
+inline bool timeBefore(uint32_t a, uint32_t b) {
+    return static_cast<int32_t>(a - b) < 0;
+}
+inline bool timeReached(uint32_t t, uint32_t now) {
+    return static_cast<int32_t>(t - now) <= 0;
+}
 } // namespace
 
 /* Estado interno do kernel. Todas as funções devem ser chamadas com as
  * interrupções desabilitadas (dentro de port::CriticalSection). */
 class Kernel {
 public:
-    static void add(Thread *t, ThreadHandler handler, std::span<uint32_t> stack,
-                    char const *name);
+    static void add(Thread *t, uint32_t entry, void *arg,
+                    std::span<uint32_t> stack, char const *name);
     static void sched();
     static void tick();
     static void makeReady(Thread *t);
     static void makeNotReady(Thread *t, ThreadState newState);
-    static void delay(Thread *t, uint32_t ticks) {
-        t->timeout_ = ticks;
-        makeNotReady(t, ThreadState::Delayed);
+    static void wake(Thread *t);            /* makeReady + preempção se cabível */
+    static void sleepUntil(Thread *t, uint32_t tick);
+
+    /* fila de temporizadores */
+    static void timerInsert(TimerNode *n);
+    static void timerRemove(TimerNode *n);
+
+    static void setRealTime(Thread *t, uint32_t period, uint32_t deadline) {
+        t->period_ = period;
+        t->deadline_ = deadline;
+        rtMask_ |= bit(t);
+    }
+    static void setDeadline(Thread *t, uint32_t deadline) {
+        t->deadline_ = deadline;
     }
 
-    /* Um evento (semáforo, timeout) tornou uma thread pronta. No round-robin
-     * não há prioridade: só troca se a CPU estiver com a idle. */
-    static void onThreadReady() {
-        if (OS_next == &idleThread) {
-            sched();
-        }
-    }
+    static uint64_t nowCycles();
+    static void accountSwitch();            /* no PendSV: tempo de CPU */
+    static uint64_t cpuCycles(Thread const *t);
 
     static Thread *idle() { return &idleThread; }
     static uint32_t ticks() { return tickCtr_; }
@@ -92,21 +112,44 @@ public:
 private:
     static uint32_t bit(Thread const *t) { return 1U << (t->id_ - 1U); }
 
+    /* 'a' é mais urgente que 'b' (ambas de tempo real)? */
+    static bool moreUrgent(Thread const *a, Thread const *b) {
+        if constexpr (SCHED_EDF) {
+            return timeBefore(a->deadline_, b->deadline_);   /* EDF */
+        } else {
+            return a->period_ < b->period_;                  /* RM */
+        }
+    }
+    static Thread *pickRealTime();
+    static Thread *pickRoundRobin();
+    static void threadTimerFired(TimerNode *n);
+
+public:
+    static void softTimerFired(TimerNode *n);
+
+private:
+
     static Thread *threads_[MAX_THREADS + 1U];  /* [0] = idle */
     static uint32_t readySet_;                  /* bit (id-1) = pronta */
+    static uint32_t rtMask_;                    /* bit (id-1) = tempo real */
     static uint8_t threadNum_;                  /* threads registradas */
     static uint8_t lastIdx_;                    /* última escolhida (RR) */
     static volatile uint32_t tickCtr_;
+    static TimerNode *timerHead_;               /* fila ordenada por expiry */
+    static uint64_t lastSwitchCycles_;
 };
 
 Thread *Kernel::threads_[MAX_THREADS + 1U];
 uint32_t Kernel::readySet_;
+uint32_t Kernel::rtMask_;
 uint8_t Kernel::threadNum_;
 uint8_t Kernel::lastIdx_;
 volatile uint32_t Kernel::tickCtr_;
+TimerNode *Kernel::timerHead_;
+uint64_t Kernel::lastSwitchCycles_;
 
-void Kernel::add(Thread *t, ThreadHandler handler, std::span<uint32_t> stack,
-                 char const *name) {
+void Kernel::add(Thread *t, uint32_t entry, void *arg,
+                 std::span<uint32_t> stack, char const *name) {
     static_assert(offsetof(Thread, sp_) == 0U,
                   "PendSV_Handler exige sp_ no offset 0 do TCB");
     Q_REQUIRE(threadNum_ < Q_DIM(threads_));
@@ -116,11 +159,13 @@ void Kernel::add(Thread *t, ThreadHandler handler, std::span<uint32_t> stack,
         w = STACK_FILL;
     }
     t->stack_ = stack;
-    t->sp_ = port::initStackFrame(stack.data() + stack.size(), handler);
+    t->sp_ = port::initStackFrame(stack.data() + stack.size(), entry, arg);
     t->id_ = threadNum_;
-    t->timeout_ = 0U;
     t->nextWaiter_ = nullptr;
     t->name_ = (name != nullptr) ? name : "";
+    t->sleepTimer_.fire = &threadTimerFired;
+    t->sleepTimer_.owner = t;
+    t->sleepTimer_.linked = false;
     threads_[threadNum_] = t;
     ++threadNum_;
     trace::threadCreate(t);
@@ -147,28 +192,70 @@ void Kernel::makeNotReady(Thread *t, ThreadState newState) {
     trace::threadNotReady(t, newState);
 }
 
-/* Chamada pelo PendSV_Handler (assembly) imediatamente antes de restaurar
- * o contexto de OS_next, com interrupções desabilitadas. */
-extern "C" void miros_onContextSwitch(void) {
-    trace::contextSwitch(OS_next, OS_next == &idleThread);
+/* Uma thread ficou pronta por um evento (semáforo, temporizador). Decide
+ * se a CPU deve ser realocada imediatamente:
+ *  - a CPU está (ou estava indo) para a idle; ou
+ *  - a thread é de tempo real e é mais urgente que a escolhida atual
+ *    (preempção EDF/RM, sempre ativa para tempo real).
+ * Entre threads comuns (round-robin) não há preempção por evento. */
+void Kernel::wake(Thread *t) {
+    makeReady(t);
+    Thread const *next = OS_next;
+    if (next == nullptr) {
+        return;                     /* OS_run() ainda não escalonou */
+    }
+    if (next == &idleThread) {
+        sched();
+    } else if (t->isRealTime()
+               && (!next->isRealTime() || moreUrgent(t, next))) {
+        sched();
+    }
 }
 
-/* Escolhe a próxima thread (round-robin entre as prontas; idle se nenhuma)
- * e, se for diferente da atual, solicita a troca de contexto. */
+/* Tempo real pronto mais urgente (EDF: menor deadline; RM: menor período).
+ * Empate: mantém a thread atual (evita troca inútil); senão, menor id. */
+Thread *Kernel::pickRealTime() {
+    uint32_t candidates = readySet_ & rtMask_;
+    Thread *best = nullptr;
+    while (candidates != 0U) {
+        uint32_t const i = static_cast<uint32_t>(__builtin_ctz(candidates));
+        candidates &= candidates - 1U;
+        Thread *t = threads_[i + 1U];
+        if ((best == nullptr) || moreUrgent(t, best)
+            || (!moreUrgent(best, t) && (t == OS_curr))) {
+            best = t;
+        }
+    }
+    return best;
+}
+
+/* Round-robin entre as threads comuns prontas. */
+Thread *Kernel::pickRoundRobin() {
+    uint32_t const candidates = readySet_ & ~rtMask_;
+    if (candidates == 0U) {
+        return nullptr;
+    }
+    uint8_t idx = lastIdx_;
+    do {
+        ++idx;
+        if (idx >= threadNum_) {
+            idx = 1U;
+        }
+    } while ((candidates & (1U << (idx - 1U))) == 0U);
+    lastIdx_ = idx;
+    return threads_[idx];
+}
+
+/* Escolhe a próxima thread — tempo real (EDF/RM) tem precedência sobre as
+ * comuns (round-robin); idle se nenhuma — e, se for diferente da atual,
+ * solicita a troca de contexto. */
 void Kernel::sched() {
-    Thread *next;
-    if (readySet_ == 0U) {
+    Thread *next = pickRealTime();
+    if (next == nullptr) {
+        next = pickRoundRobin();
+    }
+    if (next == nullptr) {
         next = &idleThread;
-    } else {
-        uint8_t idx = lastIdx_;
-        do {
-            ++idx;
-            if (idx >= threadNum_) {
-                idx = 1U;
-            }
-        } while ((readySet_ & (1U << (idx - 1U))) == 0U);
-        lastIdx_ = idx;
-        next = threads_[idx];
     }
 
     /* atualiza estados: uma escolha anterior ainda não efetivada pelo
@@ -191,18 +278,95 @@ void Kernel::sched() {
     }
 }
 
-/* Processa os timeouts de OS_delay() (um tick). */
+/* ---------------- fila de temporizadores (tempo por software) ---------------- */
+/* Insere em ordem crescente de expiry (O(n), chamada fora do tick ou no
+ * rearmamento de temporizadores periódicos). */
+void Kernel::timerInsert(TimerNode *n) {
+    Q_REQUIRE(!n->linked);
+    TimerNode **pp = &timerHead_;
+    while ((*pp != nullptr) && !timeBefore(n->expiry, (*pp)->expiry)) {
+        pp = &(*pp)->next;
+    }
+    n->next = *pp;
+    *pp = n;
+    n->linked = true;
+}
+
+void Kernel::timerRemove(TimerNode *n) {
+    if (!n->linked) {
+        return;
+    }
+    TimerNode **pp = &timerHead_;
+    while ((*pp != nullptr) && (*pp != n)) {
+        pp = &(*pp)->next;
+    }
+    if (*pp == n) {
+        *pp = n->next;
+    }
+    n->next = nullptr;
+    n->linked = false;
+}
+
+void Kernel::threadTimerFired(TimerNode *n) {
+    Thread *t = static_cast<Thread *>(n->owner);
+    if (t->state_ == ThreadState::Delayed) {
+        wake(t);
+    }
+}
+
+/* Um tick: avança o tempo global e dispara os temporizadores vencidos.
+ * Custo proporcional ao nº de temporizadores que vencem neste tick. */
 void Kernel::tick() {
     tickCtr_ = tickCtr_ + 1U;
-    for (uint8_t n = 1U; n < threadNum_; ++n) {
-        Thread *t = threads_[n];
-        if (t->state_ == ThreadState::Delayed) {
-            --t->timeout_;
-            if (t->timeout_ == 0U) {
-                makeReady(t);
-            }
-        }
+    uint32_t const now = tickCtr_;
+    while ((timerHead_ != nullptr) && timeReached(timerHead_->expiry, now)) {
+        TimerNode *n = timerHead_;
+        timerHead_ = n->next;
+        n->next = nullptr;
+        n->linked = false;
+        n->fire(n);
     }
+}
+
+void Kernel::sleepUntil(Thread *t, uint32_t tick) {
+    t->sleepTimer_.expiry = tick;
+    timerInsert(&t->sleepTimer_);
+    makeNotReady(t, ThreadState::Delayed);
+}
+
+/* ---------------- tempo de CPU ---------------- */
+uint64_t Kernel::nowCycles() {
+    uint32_t ticks = tickCtr_;
+    uint32_t sub = port::subTickCycles();
+    if (port::tickPending()) {          /* o tick virou mas a ISR não rodou */
+        sub = port::subTickCycles();
+        ++ticks;
+    }
+    return static_cast<uint64_t>(ticks) * port::cyclesPerTick() + sub;
+}
+
+void Kernel::accountSwitch() {
+    uint64_t const now = nowCycles();
+    Thread *curr = OS_curr;
+    if (curr != nullptr) {
+        curr->cpuCycles_ += now - lastSwitchCycles_;
+    }
+    lastSwitchCycles_ = now;
+}
+
+uint64_t Kernel::cpuCycles(Thread const *t) {
+    uint64_t c = t->cpuCycles_;
+    if (t == OS_curr) {
+        c += nowCycles() - lastSwitchCycles_;
+    }
+    return c;
+}
+
+/* Chamada pelo PendSV_Handler (assembly) imediatamente antes de restaurar
+ * o contexto de OS_next, com interrupções desabilitadas. */
+extern "C" void miros_onContextSwitch(void) {
+    Kernel::accountSwitch();
+    trace::contextSwitch(OS_next, OS_next == &idleThread);
 }
 
 /* ======================= Thread ======================= */
@@ -213,7 +377,22 @@ void Thread::start(ThreadHandler handler, std::span<uint32_t> stack,
     Q_REQUIRE(state_ == ThreadState::Dormant);
 
     port::CriticalSection cs;
-    Kernel::add(this, handler, stack, name);
+    Kernel::add(this, reinterpret_cast<uint32_t>(handler), nullptr, stack, name);
+}
+
+void Thread::start(ThreadHandlerArg handler, void *arg,
+                   std::span<uint32_t> stack, char const *name) {
+    Q_REQUIRE(handler != nullptr);
+    Q_REQUIRE(stack.size() >= MIN_STACK_WORDS);
+    Q_REQUIRE(state_ == ThreadState::Dormant);
+
+    port::CriticalSection cs;
+    Kernel::add(this, reinterpret_cast<uint32_t>(handler), arg, stack, name);
+}
+
+uint64_t Thread::cpuCycles() const {
+    port::CriticalSection cs;
+    return Kernel::cpuCycles(this);
 }
 
 uint32_t Thread::stackFreeWords() const {
@@ -293,10 +472,110 @@ void Semaphore::signal() {
     port::CriticalSection cs;
     Thread *t = dequeue();
     if (t != nullptr) {
-        Kernel::makeReady(t);
-        Kernel::onThreadReady();
+        Kernel::wake(t);
     } else if (count_ < max_) {
         count_ = count_ + 1U;
+    }
+}
+
+/* ===================== SoftTimer ====================== */
+void SoftTimer::start(uint32_t delayTicks, uint32_t periodTicks,
+                      Callback cb, void *arg) {
+    Q_REQUIRE(delayTicks > 0U);
+    Q_REQUIRE(cb != nullptr);
+    port::CriticalSection cs;
+    Kernel::timerRemove(&node_);
+    cb_ = cb;
+    arg_ = arg;
+    period_ = periodTicks;
+    node_.fire = &Kernel::softTimerFired;
+    node_.owner = this;
+    node_.expiry = Kernel::ticks() + delayTicks;
+    Kernel::timerInsert(&node_);
+}
+
+void SoftTimer::stop() {
+    port::CriticalSection cs;
+    Kernel::timerRemove(&node_);
+}
+
+/* Na ISR do tick: executa o callback e, se periódico, rearma no próximo
+ * instante absoluto (expiry += período, sem acumular atraso). */
+void Kernel::softTimerFired(TimerNode *n) {
+    auto *tm = static_cast<SoftTimer *>(n->owner);
+    tm->cb_(tm->arg_);
+    if ((tm->period_ > 0U) && !n->linked) {
+        n->expiry += tm->period_;
+        timerInsert(n);
+    }
+}
+
+/* =================== PeriodicTask ===================== */
+void PeriodicTask::start(Job job, void *ctx, Config cfg,
+                         std::span<uint32_t> stack, char const *name) {
+    Q_REQUIRE(job != nullptr);
+    Q_REQUIRE(cfg.periodTicks > 0U);
+    if (cfg.deadlineTicks == 0U) {
+        cfg.deadlineTicks = cfg.periodTicks;
+    }
+    Q_REQUIRE(cfg.deadlineTicks <= cfg.periodTicks);
+    job_ = job;
+    ctx_ = ctx;
+    cfg_ = cfg;
+    thread_.start(&PeriodicTask::entry, this, stack, name);
+    {
+        port::CriticalSection cs;
+        Kernel::setRealTime(&thread_, cfg.periodTicks,
+                            cfg.offsetTicks + cfg.deadlineTicks);
+    }
+}
+
+void PeriodicTask::entry(void *self) {
+    static_cast<PeriodicTask *>(self)->loop();
+}
+
+void PeriodicTask::loop() {
+    uint32_t const cyclesPerUs = OS_cyclesPerTick() / (1000000U / TICKS_PER_SEC);
+    uint32_t release = cfg_.offsetTicks;
+    for (;;) {
+        uint32_t const deadline = release + cfg_.deadlineTicks;
+        {
+            /* espera a próxima ativação; o deadline absoluto é definido
+             * ANTES de a thread voltar a ficar pronta (ordem EDF correta) */
+            port::CriticalSection cs;
+            Kernel::setDeadline(&thread_, deadline);
+            if (!timeReached(release, Kernel::ticks())) {
+                Kernel::sleepUntil(&thread_, release);
+            }
+            Kernel::sched();
+        }
+
+        trace::apiCall(trace::Api::JobStart, stats_.jobs);
+        job_(ctx_);
+
+        /* tempo de resposta = fim do job - instante de ativação */
+        uint64_t const releaseCycles =
+            static_cast<uint64_t>(release) * OS_cyclesPerTick();
+        uint64_t const now = OS_getCycles();
+        uint32_t const respUs =
+            static_cast<uint32_t>((now - releaseCycles) / cyclesPerUs);
+        uint32_t const deadlineUs = cfg_.deadlineTicks * (1000000U / TICKS_PER_SEC);
+        stats_.lastResponseUs = respUs;
+        if (respUs > stats_.maxResponseUs) {
+            stats_.maxResponseUs = respUs;
+        }
+        if (respUs > deadlineUs) {
+            stats_.misses = stats_.misses + 1U;
+            uint32_t const late = respUs - deadlineUs;
+            if (late > stats_.maxLatenessUs) {
+                stats_.maxLatenessUs = late;
+            }
+            trace::apiCall(trace::Api::DeadlineMiss, late);
+        }
+        stats_.jobs = stats_.jobs + 1U;
+        trace::apiReturn(trace::Api::JobStart, respUs);
+
+        release += cfg_.periodTicks;    /* ativação absoluta: sem deriva */
     }
 }
 
@@ -335,6 +614,18 @@ void OS_yield() {
     trace::apiReturn(trace::Api::Yield, 0U);
 }
 
+void OS_sleepUntil(uint32_t tick) {
+    Q_REQUIRE(!port::inIsr());
+    Q_REQUIRE(port::irqEnabled());
+    port::CriticalSection cs;
+    Thread *curr = OS_curr;
+    Q_REQUIRE(curr != Kernel::idle());
+    if (!timeReached(tick, Kernel::ticks())) {
+        Kernel::sleepUntil(curr, tick);
+        Kernel::sched();
+    }
+}
+
 void OS_delay(uint32_t ticks) {
     Q_REQUIRE(ticks > 0U);          /* 0 bloquearia a thread para sempre */
     Q_REQUIRE(!port::inIsr());
@@ -344,7 +635,7 @@ void OS_delay(uint32_t ticks) {
         port::CriticalSection cs;
         Thread *curr = OS_curr;
         Q_REQUIRE(curr != Kernel::idle());
-        Kernel::delay(curr, ticks);
+        Kernel::sleepUntil(curr, Kernel::ticks() + ticks);
         Kernel::sched();
     }
     trace::apiReturn(trace::Api::Delay, 0U);
@@ -358,6 +649,15 @@ uint32_t OS_getTicks() {
     return Kernel::ticks();
 }
 
+uint64_t OS_getCycles() {
+    port::CriticalSection cs;
+    return Kernel::nowCycles();
+}
+
+uint32_t OS_cyclesPerTick() {
+    return port::cyclesPerTick();
+}
+
 uint32_t OS_threadCount() {
     return Kernel::threadCount();
 }
@@ -368,13 +668,11 @@ Thread const *OS_threadAt(uint32_t i) {
 
 void OS_tickIsr() {
     port::CriticalSection cs;
-    Kernel::tick();
+    Kernel::tick();                 /* temporizadores vencidos -> wake() */
     if constexpr (PREEMPTIVE) {
         if (OS_curr != nullptr) {
-            Kernel::sched();        /* time-slicing round-robin */
+            Kernel::sched();        /* time-slicing entre threads comuns */
         }
-    } else {
-        Kernel::onThreadReady();    /* só sai da idle */
     }
 }
 

@@ -15,12 +15,24 @@ O kernel é dividido em três camadas. Só o *port* e a BSP conhecem o hardware.
 - **Núcleo portátil:** `Core/Inc/miros.h` + `Core/Src/miros.cpp`, no namespace `rtos`.
   - `class Thread` é o TCB. `sp_` **precisa** ser o primeiro membro (o PendSV usa o offset 0, garantido por `static_assert`). Estados em `enum class ThreadState`: Dormant, Ready, Running, Delayed, Blocked.
   - `class Semaphore` é um contador com fila FIFO intrusiva, encadeada pelo próprio TCB (`nextWaiter_`). `wait()` bloqueia sem espera ativa; `signal()` transfere o crédito direto à primeira thread da fila.
-  - `class Kernel` (interna ao `.cpp`) guarda a tabela de threads, a bitmask `readySet_` e o escalonador **round-robin**.
-  - API pública: `OS_init(span)`, `OS_run`, `OS_yield`, `OS_delay`, `OS_getTicks` e `OS_tickIsr`. Essa última é a rotina **genérica** de tick, chamada pela ISR do temporizador.
-  - `MIROS_PREEMPTIVE` (1 por padrão) liga o *time-slicing* por tick. Com 0, a troca de contexto só ocorre em yield, delay ou wait. Um `signal()`/timeout só troca a thread se a CPU estiver na idle.
+  - `class Kernel` (interna ao `.cpp`) guarda a tabela de threads, as bitmasks `readySet_` e `rtMask_`, a fila de temporizadores e o escalonador.
+  - **Escalonador (Fase 4):** threads de tempo real (`period_ > 0`, criadas por `PeriodicTask`) têm precedência e são escolhidas por **EDF** (menor `deadline_` absoluto, com comparação tolerante ao *wrap* do contador) ou por **RM** (menor período), conforme `MIROS_SCHED_EDF` (1 = EDF, padrão; 0 = RM, para comparação).
+    - Threads comuns (`period_ = 0`) rodam em **round-robin** quando nenhuma de tempo real está pronta.
+    - `Kernel::wake()` preempta na hora se a thread acordada for de tempo real e mais urgente, ou se a CPU estiver na idle.
+    - Empate de urgência mantém a thread atual.
+  - **Base de tempo por software:** `OS_tickIsr()` é a **única** ligação com o hardware e só incrementa `tickCtr_` e dispara a **fila de temporizadores** (`TimerNode`, lista ordenada por instante absoluto). O custo por tick é proporcional ao número de temporizadores que vencem.
+    - Usam essa fila: o `OS_delay`/`OS_sleepUntil` (com o `sleepTimer_` embutido no TCB), as ativações periódicas e o `rtos::SoftTimer`, cujo callback roda na ISR do tick e pode ser periódico, sem deriva.
+  - **`rtos::PeriodicTask`** é *run-to-completion*.
+    - Ativação absoluta (`release += T`, sem deriva), deadline relativo D ≤ T (0 = T) e *offset*.
+    - O deadline absoluto é gravado **antes** de a thread voltar a ficar pronta.
+    - Estatísticas: jobs, perdas, resposta máxima e atraso máximo, em µs.
+    - A thread recebe `this` em R0 (`Thread::start(handler(void*), arg, ...)`).
+  - **Tempo de CPU por thread:** `Thread::cpuCycles()`, contabilizado em `miros_onContextSwitch()` (no PendSV) com `OS_getCycles()` = ticks × `cyclesPerTick` + sub-tick (funções do *port*).
+  - API pública: `OS_init(span)`, `OS_run`, `OS_yield`, `OS_delay`, `OS_sleepUntil`, `OS_getTicks`, `OS_getCycles`, `OS_cyclesPerTick`, `OS_threadCount/At` e `OS_tickIsr`.
+  - `MIROS_PREEMPTIVE` (1 por padrão) liga o *time-slicing* por tick entre threads comuns. Com 0, elas só trocam em yield, delay ou wait. A preempção de tempo real (EDF/RM) é sempre ativa.
   - Tudo é estático, sem alocação dinâmica. As pilhas são `std::array`, passadas como `std::span<uint32_t>` (mínimo `MIN_STACK_WORDS` = 96) e pré-preenchidas com 0xDEADBEEF (`Thread::stackFreeWords()` mede a folga).
 - ***Port* Cortex-M4F:** `Core/Inc/miros_port.h` + `Core/Src/miros_port_cm4f.cpp`.
-  - `port::CriticalSection` (RAII sobre o PRIMASK, aninhável), `requestContextSwitch()` (pende o PendSV), `inIsr()`, `irqEnabled()` e `initStackFrame()`.
+  - `port::CriticalSection` (RAII sobre o PRIMASK, aninhável), `requestContextSwitch()` (pende o PendSV), `inIsr()`, `irqEnabled()`, `initStackFrame(top, entry, arg)` (o arg vai em R0) e o relógio sub-tick: `cyclesPerTick()`, `subTickCycles()` e `tickPending()`. Esse relógio usa o SysTick, que é do núcleo Cortex-M e não um timer do STM32.
   - `PendSV_Handler` é `extern "C"` + `naked`, em assembly básico. Usa `OS_curr`/`OS_next`, que têm **linkage C** (definidos em `miros.cpp`).
   - As threads rodam na **PSP** e as ISRs na **MSP**. Cada thread guarda o próprio EXC_RETURN. Se o bit 4 for 0, a thread usou a FPU, e o PendSV salva/restaura s16–s31; s0–s15 e FPSCR ficam por conta do *lazy stacking* do hardware.
 - **BSP:** `Core/Src/bsp.cpp`.
@@ -29,7 +41,8 @@ O kernel é dividido em três camadas. Só o *port* e a BSP conhecem o hardware.
   - `OS_onIdle` (WFI só com `NDEBUG`). `Q_onAssert` grava `Q_assertModule`/`Q_assertLine` e, em Debug, para num laço; com `NDEBUG`, reseta.
 - `Core/Src/stm32g4xx_it.cpp`: handlers de falha, `SysTick_Handler` (→ `HAL_IncTick` + `rtos::OS_tickIsr`) e a **tabela de vetores em C++** (`vectors[]` em `.isr_vector`). A tabela do startup da ST está **comentada de propósito**. Os handlers têm linkage C (`extern "C"` em `stm32g4xx_it.h`).
 - `Core/Src/main.cpp`: só `OS_init` → `app::start()` → `OS_run` (a pilha da idle fica aqui).
-- **Aplicações** (`Core/App/app_phase<N>.cpp`, escolhida por `MIROS_APP` no CMake; o padrão é 3; ver `Core/Inc/app.h`). Cada arquivo só gera código quando `MIROS_APP == N`, o que permite compilar pela CubeIDE.
+- **Aplicações** (`Core/App/app_phase<N>.cpp`, escolhida por `MIROS_APP` no CMake; o padrão é 4; ver `Core/Inc/app.h`).
+  - `app_phase4.cpp`: τ1 (50/25 ms), τ2 (80/35 ms) e τ3 (200/5 ms), com U = 96,25%. A carga é simulada consumindo exatamente C de CPU **da própria thread** (`burnUs` com `cpuCycles`). Há também uma thread comum `background` e uma `reporter`, acordada a cada 1 s por um `SoftTimer` via semáforo, que publica a utilização medida (`taskResult[]`). O EDF não perde deadlines; o RM perde em τ2 (R2 = 85 ms > 80 ms). Cada arquivo só gera código quando `MIROS_APP == N`, o que permite compilar pela CubeIDE.
   - `app_phase1.cpp`: ping/pong (handshake por semáforos), worker (yield), ticker/waiter (delay + semáforo) e fpuA/fpuB (contexto da FPU).
   - `app_phase3.cpp`: produtor/consumidor, com 2 produtores, 2 consumidores e um supervisor que alterna a cada 2 s entre buffer cheio (produtores bloqueados) e buffer vazio (consumidores bloqueados). Cada item = (produtor+1)<<28 | sequência. A demo verifica ordem FIFO por produtor, integridade e conservação.
   - As threads têm nome (`start(handler, stack, "nome")`), usado pelo trace.
@@ -61,6 +74,7 @@ tests/RenodeTest.psm1   funções comuns dos testes (build, Renode, leitura de v
 tests/run-phase1.ps1   teste automatizado da Fase 1 no Renode (MIROS_APP=1)
 tests/run-phase2.ps1   teste automatizado da Fase 2 (trace) no Renode (-App 1 ou 3)
 tests/run-phase3.ps1   teste automatizado da Fase 3 (produtor/consumidor) no Renode
+tests/run-phase4.ps1   teste automatizado da Fase 4 (EDF e RM) no Renode
 tools/sysview_capture.py   cliente host do protocolo SystemView (captura + decodificação)
 Core/Trace/   integração do trace (SystemView + LPUART1) e configs SEGGER
 ThirdParty/SEGGER/   fontes oficiais SystemView/RTT (não editar)
@@ -111,7 +125,12 @@ Fase 3: `powershell -ExecutionPolicy Bypass -File tests/run-phase3.ps1 -Seconds 
 - **Verifica (16):** progresso, ambos os produtores e consumidores ativos, itens íntegros, ordem FIFO por produtor, conservação (produzido − consumido = itens em trânsito, no máximo capacidade + 2), trocas de regime, ocupação máxima de 8, bloqueio com buffer cheio e vazio observado pelo supervisor (estado `Blocked`) e pilhas.
 - **Sensibilidade comprovada:** com o `put()` sem bloquear quando cheio, o teste acusa perda de itens, desordem e falta de bloqueio.
 
-Fase 2 (trace): `powershell -ExecutionPolicy Bypass -File tests/run-phase2.ps1 -Seconds 15 [-App 3]`
+Fase 4: `powershell -ExecutionPolicy Bypass -File tests/run-phase4.ps1 -Seconds 10 [-Policy EDF|RM|Both]`
+- **EDF (19 verificações):** nenhuma perda; resposta máxima ≤ deadline; número de jobs em [⌊t/T⌋, ⌊t/T⌋+1] no instante do relatório (ativação sem deriva); CPU medida = C/T (±10%); a thread de fundo fica com a sobra (~37 ‰); o SoftTimer dispara a cada 1 s.
+- **RM (controle negativo):** τ1 sem perdas e τ2 **com** perdas. O teste confirma que a detecção funciona e que a política compilada é outra.
+- O PowerShell trata `@('x', $a + 4)` como `('x', $a) + 4`: use `@('x', ($a + 4))`. O `RenodeTest.psm1` rejeita esse formato.
+
+Fase 2 (trace): `powershell -ExecutionPolicy Bypass -File tests/run-phase2.ps1 -Seconds 15 [-App 1|3|4]`. Com a app 4, verifica também a ausência de `DEADLINE_MISS` e cerca de 37,5 jobs/s.
 - Sobe o Renode com a LPUART1 em TCP 19111 e usa `tools/sysview_capture.py` como host. O cliente faz handshake "SV", START, GET_NUMMODULES e GET_MODULE 0, como o SystemView.
 - **Verifica:** nenhum OVERFLOW, as 7 tarefas presentes, o módulo MiROS descrito, o SysTick a ~100 Hz, trocas de contexto, ready/bloqueio e eventos de API.
 - O cliente reenvia o hello a cada 2 s, porque bytes recebidos antes de o alvo ligar a UART são perdidos.
