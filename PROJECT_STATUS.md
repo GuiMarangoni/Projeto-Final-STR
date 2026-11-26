@@ -13,9 +13,7 @@ _Última atualização: 25/11/2026 (Fase 5 commitada; teste de herança transiti
   - O RM perde deadlines em τ2 com resposta máxima de 85,1 ms, exatamente o valor da análise teórica.
 - **Fase 3** commitada (`f90ff1f`): `rtos::BoundedFifo<T, N>` (buffer circular com 3 semáforos) e a demo com 2 produtores e 2 consumidores, que alterna entre buffer cheio e buffer vazio. Passa no teste automatizado nos modos preemptivo e cooperativo, sem perda, desordem ou corrupção de itens, e com o bloqueio passivo observado nos dois casos.
 - **Fase 2** commitada (`5d61cf8`): o kernel está instrumentado com SEGGER SystemView, e o trace é transmitido ao vivo pela LPUART1. No Renode a UART fica exposta em TCP (porta 19111), e o teste automatizado com um host próprio que fala o protocolo do SystemView passa: nenhuma perda, todas as tarefas, ISR do SysTick, trocas de contexto e eventos de API.
-- **Pendências:**
-  - **conferir a visualização no aplicativo SEGGER SystemView**, que ainda não está instalado e precisa ser instalado pelo usuário, porque exige aceitar a licença;
-  - **testar na placa física**, que não está disponível.
+- **Pendências:** complementar a seção 12 do README (uso de IA) e preparar os slides. A visualização no aplicativo SEGGER SystemView já foi conferida e capturada. **Não haverá teste na placa física**: o professor definiu que o projeto roda somente no Renode (26/11/2026).
 
 ## Requisitos do enunciado × estado atual
 Projeto: kernel determinístico em **C++20** para o STM32G474RE, evoluindo o MiROS em fases. Aplicação-alvo: controle de levitação pneumática. Fases 1 a 4 obrigatórias.
@@ -26,12 +24,12 @@ Projeto: kernel determinístico em **C++20** para o STM32G474RE, evoluindo o MiR
 | 1 | `PendSV_Handler` com `extern "C"` + `naked` + `asm volatile` | **Feito** (`miros_port_cm4f.cpp`) |
 | 1 | Thread e TCB como classes fortemente tipadas | **Feito** (`rtos::Thread`, `enum class ThreadState`, `std::span` para pilhas) |
 | 1 | Semáforo com contador + fila de bloqueio (sem espera ativa) | **Feito** (`rtos::Semaphore`, fila FIFO intrusiva), verificado |
-| 1 | Rodar na placa sem HardFault/UsageFault | Verificado só no Renode; **placa não testada** |
-| 2 (20%) | Trace SystemView/Trace Compass via memória, ITM ou UART; eventos de troca de contexto, ISRs, semáforos e API; linha do tempo contínua | **Feito** (SystemView via LPUART1), verificado no Renode com host próprio e no aplicativo SystemView 4.10b (pela ponte `tools/sysview_bridge.py`). **Falta** conferir na placa |
-| 3 (15%) | Produtor/consumidor em FIFO circular com semáforos (mutex + cheio + vazio), bloqueio passivo | **Feito** (`BoundedFifo`, `app_phase3.cpp`), verificado no Renode, inclusive pelo trace com os semáforos nomeados. Placa não testada |
+| 1 | Rodar na placa sem HardFault/UsageFault | **Feito**, verificado no Renode (a placa física não será usada, por definição do professor) |
+| 2 (20%) | Trace SystemView/Trace Compass via memória, ITM ou UART; eventos de troca de contexto, ISRs, semáforos e API; linha do tempo contínua | **Feito** (SystemView via LPUART1), verificado no Renode com host próprio e no aplicativo SystemView 4.10b (pela ponte `tools/sysview_bridge.py`) |
+| 3 (15%) | Produtor/consumidor em FIFO circular com semáforos (mutex + cheio + vazio), bloqueio passivo | **Feito** (`BoundedFifo`, `app_phase3.cpp`), verificado no Renode, inclusive pelo trace com os semáforos nomeados |
 | 4 (20%) | Escalonador EDF + tarefa periódica *run-to-completion*, sem alocação dinâmica, base de tempo por software, portátil | **Feito**: EDF (+ RM para comparação), `PeriodicTask`, fila de temporizadores, `SoftTimer`. O núcleo não usa nenhum registrador do STM32 (só `OS_tickIsr` + relógio do *port*); o ELF não tem funções de *heap*. Verificado no Renode |
 | 5 (20%) | PIP (herança de deadline no EDF); trace sem e com protocolo (3 tarefas) | **Feito**: `rtos::Mutex` (PIP) e `app_phase5.cpp`, nas duas condições, verificado no Renode pelas métricas e pelo trace. A herança **transitiva** e os mutexes **aninhados** foram verificados por `app_phase6` / `run-pip-chain.ps1` |
-| Entrega | Git sem binários, README técnico, slides, declaração de uso de IA generativa | Git: **feito** (local, `main`). README: **feito**, com as capturas do SystemView (EDF × RM, Fase 5 sem e com PIP, cadeia) na Seção 9, mas faltam os nomes da equipe e a complementação da seção de IA pela equipe. Slides: **faltam** |
+| Entrega | Git sem binários, README técnico, slides, declaração de uso de IA generativa | Git: **feito** (local, `main`). README: **feito**, com as capturas do SystemView (EDF × RM, Fase 5 sem e com PIP, cadeia) na Seção 9, com o autor (Guilherme Marangoni Radigonda); falta a complementação da seção de IA. Slides: **faltam** |
 
 ## Decisões de projeto (25/11/2026)
 - **Fase 4:** escalonador **EDF** (deadline absoluto; prioridade dinâmica).
@@ -41,7 +39,7 @@ Projeto: kernel determinístico em **C++20** para o STM32G474RE, evoluindo o MiR
   - O SystemView também exige a resposta de 32 bytes num único `recv()`, e o Renode a entrega fatiada. Por isso o aplicativo se conecta pela ponte `tools/sysview_bridge.py`, na porta 19112.
   - Verificado com o cliente próprio, nos dois formatos e com reconexão. **Confirmado pelo usuário no aplicativo SystemView 4.10b** (Renode + ponte, porta 19112), com os eventos da API nomeados.
 - Timestamp do trace calculado pelo SysTick (ciclos de CPU a 170 MHz), e não pelo DWT, para valer igual na placa e no Renode (onde o DWT do `.repl` roda a 72 MHz).
-- **Placa:** **não disponível.** Todo o desenvolvimento e a validação serão feitos no Renode. ⚠ O enunciado e a rubrica pedem execução na placa física (Fase 1, sincronia do trace na Fase 2, demonstração em sala). Será preciso conseguir uma placa antes da entrega.
+- **Placa:** **não será usada.** O professor definiu que o projeto é executado e avaliado somente no Renode (confirmado em 26/11/2026). Todo o desenvolvimento e a validação são feitos no emulador.
 - **Fase 1:** threads na **PSP** e ISRs na **MSP** (o MiROS original usava só a MSP). Contexto de FPU salvo por thread via EXC_RETURN + *lazy stacking*. Preempção por tick opcional (`MIROS_PREEMPTIVE`, ligada por padrão).
 
 ## Funcionalidades
@@ -54,10 +52,10 @@ Projeto: kernel determinístico em **C++20** para o STM32G474RE, evoluindo o MiR
 | `OS_delay()` / tick por software (`OS_tickIsr`, `OS_getTicks`) | miros.cpp, stm32g4xx_it.cpp | Implementado, verificado |
 | `rtos::Semaphore` (wait/tryWait/signal, fila FIFO, uso em ISR no signal) | miros.h/.cpp | Implementado, verificado (wait/signal); `tryWait` e signal em ISR **não exercitados** |
 | Preempção opcional (`MIROS_PREEMPTIVE`) | miros.h, CMakeLists.txt | Implementada, verificada nos dois modos |
-| Clock 170 MHz + SysTick 100 Hz | bsp.cpp | Verificado no Renode; não na placa |
+| Clock 170 MHz + SysTick 100 Hz | bsp.cpp | Verificado no Renode |
 | Asserções (`Q_onAssert` grava módulo/linha; para em Debug) | bsp.cpp | Implementado (não exercitado) |
 | Emulação Renode 1.17 + GDB :3333 + VS Code | str-renode.resc, .vscode/ | Funcionando |
-| Trace SystemView: tarefas, ready/bloqueio, trocas de contexto, idle, ISR SysTick, API (yield/delay/wait/signal/tryWait) | Core/Inc/miros_trace.h, Core/Trace/*, ThirdParty/SEGGER | Implementado. Verificado no Renode com `tools/sysview_capture.py` e no aplicativo SystemView 4.10b; **não** verificado na placa |
+| Trace SystemView: tarefas, ready/bloqueio, trocas de contexto, idle, ISR SysTick, API (yield/delay/wait/signal/tryWait) | Core/Inc/miros_trace.h, Core/Trace/*, ThirdParty/SEGGER | Implementado. Verificado no Renode com `tools/sysview_capture.py` e no aplicativo SystemView 4.10b |
 | Transporte LPUART1 921 600 baud, handshake próprio (hello UART "SV" e IP de 32 bytes, reconexão), comandos estendidos | Core/Trace/sysview_uart.cpp | Verificado no Renode com o cliente próprio (dois formatos, reconexão, START, GET_MODULE); aplicativo SystemView 4.10b: funcionando pela ponte |
 | `rtos::BoundedFifo<T, N>` (put/get bloqueantes, semáforos nomeados no trace) | Core/Inc/bounded_fifo.h | Implementado, verificado (Fase 3) |
 | Demo produtor/consumidor (2P/2C + supervisor, regimes cheio/vazio) | Core/App/app_phase3.cpp | Implementada, verificada nos dois modos |
@@ -142,7 +140,7 @@ Projeto: kernel determinístico em **C++20** para o STM32G474RE, evoluindo o MiR
 - **Teste negativo:** a primeira versão da ISR de RX perdia o comando `GET_MODULE` (2 bytes) e o teste detectou. Corrigido com a retenção dos comandos estendidos.
 - **Teste negativo (Fase 1):** sem o salvamento de s16–s31 no PendSV, o teste acusou 588 erros de FPU, o que comprova a sensibilidade. O código foi restaurado e retestado.
 - **Antes da Fase 1:** a demo dos 3 contadores bateu exatamente com os períodos no Renode 1.17, e a depuração por GDB (breakpoint, variáveis) funcionou.
-- **Não testado:** a placa física; o F5 de dentro do VS Code; o **aplicativo SEGGER SystemView** (não instalado).
+- **Não testado:** o F5 de dentro do VS Code. (A placa física está fora do escopo, por definição do professor; o aplicativo SEGGER SystemView já foi testado.)
 
 ## Dependências importantes
 GNU Arm toolchain (MSYS2 ucrt64, GCC 16.1), CMake + Ninja, gdb-multiarch, Renode 1.17.0 portable, STM32G4 HAL/CMSIS (em `Drivers/`), SEGGER SystemView V4.12.0 + RTT V8.58.0 (em `ThirdParty/SEGGER/`), Python 3.12 (para o cliente de captura e o teste da Fase 2). Para visualizar o trace: aplicativo SEGGER SystemView, a ser instalado pelo usuário.
@@ -161,5 +159,5 @@ GNU Arm toolchain (MSYS2 ucrt64, GCC 16.1), CMake + Ninja, gdb-multiarch, Renode
 ## Próximas tarefas recomendadas
 1. Commit do README (com autorização).
 2. ~~Capturas do SystemView para o README~~: **feito** (`docs/img/`, 5 imagens, Seção 9). Reutilizá-las nos slides.
-3. A equipe completa no README: nomes e seção 12 (revisão e estudo do código).
+3. Completar no README a seção 12 (revisão e estudo do código). O nome do autor já está no README.
 4. Slides da apresentação; conseguir a placa NUCLEO-G474RE para a validação física e a demonstração.

@@ -1,7 +1,7 @@
 # CLAUDE.md — str-miros-stm32
 
 ## Objetivo
-Projeto final da disciplina de Sistemas de Tempo Real (UFSC): port em C++ do **MiROS** (MInimal Real-time OS, Miro Samek, GPL-3.0) para o **STM32G474RE** (Nucleo-G474RE, Cortex-M4F), executado na placa real ou no emulador **Renode**.
+Projeto final da disciplina de Sistemas de Tempo Real (UFSC): port em C++ do **MiROS** (MInimal Real-time OS, Miro Samek, GPL-3.0) para o **STM32G474RE** (Nucleo-G474RE, Cortex-M4F), executado no emulador **Renode**. Por definição do professor, não há placa física: toda a validação e a avaliação são no Renode. Autor: Guilherme Marangoni Radigonda.
 
 ## Tecnologias
 - C++20 (código do RTOS e da aplicação) + C11 (HAL/CMSIS/sistema) + assembly GNU (startup)

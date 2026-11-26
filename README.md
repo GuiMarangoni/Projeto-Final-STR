@@ -5,7 +5,7 @@ Projeto da disciplina de **Sistemas de Tempo Real** (UFSC): evolução do micron
 **STM32G474RE** (NUCLEO-G474RE, ARM Cortex-M4F a 170 MHz). O desenvolvimento e a validação foram
 feitos no emulador **Renode 1.17**.
 
-> **Equipe:** _(preencher com os nomes dos integrantes)_
+> **Autor:** Guilherme Marangoni Radigonda
 > **Repositório base:** `codigos.ufsc.br/gian.rb/str-miros-stm32`
 
 ## Sumário
@@ -35,10 +35,9 @@ feitos no emulador **Renode 1.17**.
 | 4 — Tarefa periódica e escalonador | 20% | Base de tempo por software (fila de temporizadores), **EDF** (e RM para comparação), `rtos::PeriodicTask`, `rtos::SoftTimer` | `tests/run-phase4.ps1`: EDF 19/19 e RM 8/8 |
 | 5 — Protocolo de compartilhamento de recursos | 20% | `rtos::Mutex` com **PIP** (herança de deadline no EDF, transitiva); demo sem e com protocolo | `tests/run-phase5.ps1` (11/11 e 12/12); `tests/run-pip-chain.ps1` (13/13) |
 
-> ⚠ **Validação somente em emulação.** O firmware foi executado e medido no Renode 1.17
-> (modelo NUCLEO-G474RE), **não na placa física**. As capturas de tela do aplicativo SEGGER
-> SystemView ainda não foram feitas: o trace foi validado com um cliente próprio do protocolo
-> (ver a Seção 8).
+> **Validação em emulação.** Conforme definido pelo professor, o projeto é executado e avaliado
+> somente no Renode 1.17 (modelo NUCLEO-G474RE), sem a placa física. O trace foi validado com um
+> cliente próprio do protocolo (Seção 8) e no aplicativo SEGGER SystemView (capturas na Seção 9).
 
 ---
 
