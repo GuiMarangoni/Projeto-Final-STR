@@ -78,9 +78,13 @@ $missing = @($expected | Where-Object { $names -notcontains $_ })
 $sim = [double]$st.sim_seconds
 $sysTick = if ($st.isr_ids.'15') { [int64]$st.isr_ids.'15' } else { 0 }
 $apiIds = @($st.api_events.PSObject.Properties | ForEach-Object { [int]$_.Name })
-# descrição completa (sem truncar em SEGGER_SYSVIEW_MAX_STRING_LEN): precisa
-# chegar até o último evento, senão o SystemView mostra "Function #5xx"
-$moduleOk = @($st.modules | Where-Object { $_.desc -like 'M=MiROS*' -and $_.desc -like '*10 PIP_restore*' }).Count -gt 0
+# nomes dos eventos de API: arquivo de descrição tools/SYSVIEW_MiROS.txt
+# (IDs 32 + trace::Api), carregado pelo SystemView por "O=MiROS"; nenhum
+# módulo registrado (o SystemView 4.10b pedia as descrições de módulo sem parar)
+$descIds = @(Get-Content (Join-Path $root 'tools/SYSVIEW_MiROS.txt') | Where-Object { $_ -match '^\s*(\d+)\s+\S' } | ForEach-Object { [int]($Matches[1]) - 32 })
+$undescribed = @($apiIds | Where-Object { $descIds -notcontains $_ })
+$osOk = @($st.sysdesc | Where-Object { $_ -match '(^|,)O=MiROS(,|$)' }).Count -gt 0
+$moduleOk = ($osOk -and $descIds.Count -eq 11 -and $undescribed.Count -eq 0 -and @($st.modules).Count -eq 0)
 # API esperada: app 1 usa yield(0), delay(1), wait(2), signal(3); app 3 não usa yield
 $apiExpected = switch ($App) { 1 { @(0, 1, 2, 3) } 3 { @(1, 2, 3) } 4 { @(2, 3, 5) } 5 { if ($Pip) { @(5, 7, 8, 9, 10) } else { @(2, 3, 5, 6) } } }   # 5 = Job (PeriodicTask)
 $resNames = @($st.resources.PSObject.Properties | ForEach-Object { $_.Value })
@@ -93,7 +97,7 @@ $checks = @(
     @{ n = 'fluxo decodificado sem erro';  ok = ($null -eq $st.decode_error);             v = "$($st.packets) pacotes, $($st.bytes) bytes" }
     @{ n = 'sem OVERFLOW (sem perda)';     ok = ($st.overflows -eq 0);                     v = "$($st.overflows) overflows, $($st.dropped) perdidos" }
     @{ n = 'lista de tarefas completa';    ok = ($missing.Count -eq 0);                    v = ($names -join ',') }
-    @{ n = 'módulo MiROS completo';      ok = $moduleOk;                                 v = '' }
+    @{ n = 'API descrita (SYSVIEW_MiROS)'; ok = $moduleOk;                                v = "O=MiROS=$osOk, $($descIds.Count) IDs no arquivo, sem descrição: $($undescribed -join ','), módulos=$(@($st.modules).Count)" }
     @{ n = 'tempo do alvo coerente';       ok = ($sim -gt 0.5);                            v = ('{0:N2} s' -f $sim) }
     @{ n = 'SysTick ~100 Hz';              ok = ($sim -gt 0 -and [math]::Abs($sysTick / $sim - 100) -le 2); v = ('{0} ISRs ({1:N1}/s)' -f $sysTick, ($sysTick / [math]::Max($sim, 0.001))) }
     @{ n = 'trocas de contexto';           ok = ((Get-Ev 'TASK_START_EXEC') -gt 100);     v = (Get-Ev 'TASK_START_EXEC') }

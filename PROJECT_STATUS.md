@@ -31,7 +31,7 @@ Projeto: kernel determinístico em **C++20** para o STM32G474RE, evoluindo o MiR
 | 3 (15%) | Produtor/consumidor em FIFO circular com semáforos (mutex + cheio + vazio), bloqueio passivo | **Feito** (`BoundedFifo`, `app_phase3.cpp`), verificado no Renode, inclusive pelo trace com os semáforos nomeados. Placa não testada |
 | 4 (20%) | Escalonador EDF + tarefa periódica *run-to-completion*, sem alocação dinâmica, base de tempo por software, portátil | **Feito**: EDF (+ RM para comparação), `PeriodicTask`, fila de temporizadores, `SoftTimer`. O núcleo não usa nenhum registrador do STM32 (só `OS_tickIsr` + relógio do *port*); o ELF não tem funções de *heap*. Verificado no Renode |
 | 5 (20%) | PIP (herança de deadline no EDF); trace sem e com protocolo (3 tarefas) | **Feito**: `rtos::Mutex` (PIP) e `app_phase5.cpp`, nas duas condições, verificado no Renode pelas métricas e pelo trace. A herança **transitiva** e os mutexes **aninhados** foram verificados por `app_phase6` / `run-pip-chain.ps1` |
-| Entrega | Git sem binários, README técnico, slides, declaração de uso de IA generativa | Git: **feito** (local, `main`). README: **feito**, mas faltam os nomes da equipe, as capturas do SystemView e a complementação da seção de IA pela equipe. Slides: **faltam** |
+| Entrega | Git sem binários, README técnico, slides, declaração de uso de IA generativa | Git: **feito** (local, `main`). README: **feito**, com as capturas do SystemView (EDF × RM, Fase 5 sem e com PIP, cadeia) na Seção 9, mas faltam os nomes da equipe e a complementação da seção de IA pela equipe. Slides: **faltam** |
 
 ## Decisões de projeto (25/11/2026)
 - **Fase 4:** escalonador **EDF** (deadline absoluto; prioridade dinâmica).
@@ -103,7 +103,7 @@ Projeto: kernel determinístico em **C++20** para o STM32G474RE, evoluindo o MiR
   - Tempo do alvo de 15,3 s, igual ao somatório dos timestamps.
   - 1530 ISRs do SysTick (100,0/s) e 10 015 trocas de contexto, com ready e bloqueio balanceados (4151/4151).
   - Eventos de API: yield 4258, delay 150, wait 3924, signal 3924.
-  - As 7 tarefas aparecem pelo nome, e o módulo "MiROS" é descrito.
+  - As 7 tarefas aparecem pelo nome, e os eventos de API (IDs 32..42) são nomeados pelo arquivo de descrição `tools/SYSVIEW_MiROS.txt`.
 - **PIP em cadeia — `tests/run-pip-chain.ps1`** (10 s simulados, 10 períodos): 13/13.
   - L herdou o deadline de M em 10 de 10 períodos e, **transitivamente, o de H** em 10 de 10.
   - L restaurou a base ao soltar A em 10 de 10.
@@ -160,6 +160,6 @@ GNU Arm toolchain (MSYS2 ucrt64, GCC 16.1), CMake + Ninja, gdb-multiarch, Renode
 
 ## Próximas tarefas recomendadas
 1. Commit do README (com autorização).
-2. Instalar o SEGGER SystemView e conferir as linhas do tempo ao vivo (recorder IP 127.0.0.1:19111). Capturar as imagens para o README (Seção 9) e os slides: app 4 (EDF × RM) e app 5 (sem e com PIP).
-3. A equipe completa no README: nomes, seção 12 (revisão e estudo do código) e capturas de tela.
+2. ~~Capturas do SystemView para o README~~: **feito** (`docs/img/`, 5 imagens, Seção 9). Reutilizá-las nos slides.
+3. A equipe completa no README: nomes e seção 12 (revisão e estudo do código).
 4. Slides da apresentação; conseguir a placa NUCLEO-G474RE para a validação física e a demonstração.

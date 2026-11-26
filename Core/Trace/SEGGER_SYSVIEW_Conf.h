@@ -65,13 +65,6 @@ Additional information:
  * e no Renode, onde o DWT->CYCCNT tem outra frequência). */
 #define SEGGER_SYSVIEW_GET_TIMESTAMP()            SEGGER_SYSVIEW_X_GetTimestamp()
 
-/* A descrição do módulo "MiROS" (nomes dos 11 eventos de API, em
- * miros_trace_sysview.cpp) tem ~330 caracteres; com o padrão de 128 ela é
- * truncada e o SystemView mostra os eventos 5..10 como "Function #5xx".
- * O buffer de pacote é estático (SEGGER_SYSVIEW_USE_STATIC_BUFFER = 1),
- * então isso custa só RAM global, não pilha das threads. */
-#define SEGGER_SYSVIEW_MAX_STRING_LEN             (384)
-
 /* Avisa o transporte (UART) que há dados novos para enviar. */
 #define SEGGER_SYSVIEW_ON_EVENT_RECORDED(NumBytes) SEGGER_SYSVIEW_X_OnEventRecorded(NumBytes)
 

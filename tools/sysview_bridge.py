@@ -164,8 +164,15 @@ def main():
     args = ap.parse_args()
 
     srv = socket.socket()
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("127.0.0.1", args.listen))
+    if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        # Windows: SO_REUSEADDR deixaria duas pontes escutarem na mesma porta
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    else:
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        srv.bind(("127.0.0.1", args.listen))
+    except OSError as e:
+        raise SystemExit("porta %d em uso (outra ponte já está aberta?): %s" % (args.listen, e))
     srv.listen(1)
     log("ponte SystemView: 127.0.0.1:%d -> %s:%d (Ctrl+C para sair)"
         % (args.listen, args.host, args.target))

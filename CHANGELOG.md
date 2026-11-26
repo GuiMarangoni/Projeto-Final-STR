@@ -19,7 +19,17 @@
 - Com a ponte, o SystemView conectou, mas a gravação parava depois de ~30 ms. No modo IP, cada comando vem precedido do tamanho (`01 01` = START, `02 80 00` = GET_MODULE 0), e o alvo lia o `02` como STOP.
   - A ponte agora remove o prefixo; a opção `-v` registra os comandos.
   - O `sysview_capture.py --hello ip` passou a enviar os comandos com prefixo, como o SystemView. Os testes anteriores não pegavam o problema porque o cliente mandava os comandos sem prefixo. Com o protocolo real: app 5 com 16/16 OK, app 1 com 13/13 OK.
-- `Core/Trace/SEGGER_SYSVIEW_Conf.h`: `SEGGER_SYSVIEW_MAX_STRING_LEN` passou para 384 (o padrão é 128). A descrição do módulo MiROS (~330 caracteres) era truncada, e o SystemView mostrava os eventos 5..10 (Job, Mutex, PIP) como "Function #5xx". O buffer é estático, então o custo é de +256 B de RAM global. O `run-phase2.ps1` agora exige a descrição completa, até `10 PIP_restore`.
+- Nomes dos eventos de API no SystemView: a descrição do módulo "MiROS" (~330 caracteres) era truncada em `SEGGER_SYSVIEW_MAX_STRING_LEN` (128), e o SystemView mostrava os eventos 5..10 (Job, Mutex, PIP) como "Function #5xx".
+  - Aumentar o limite para 384 não funcionou: o SystemView 4.10 recebia a descrição longa e a pedia de novo sem parar (um "Module Description" a cada ~50 ms).
+  - Dividir a API em três módulos menores também não resolveu. Pela ponte com `-v`, o SystemView 4.10b pedia os 3 módulos ~9 vezes/s (414 ciclos em 45 s), recebia as respostas e nunca as aplicava.
+  - **Solução adotada, igual às integrações de RTOS da SEGGER (ex.: FreeRTOS):** os eventos de API usam os IDs absolutos **32 + trace::Api** (32..42), sem módulos. Os nomes vêm de `tools/SYSVIEW_MiROS.txt`, que o SystemView carrega pela descrição do sistema (`O=MiROS`).
+    - `tools/install-sysview-description.ps1` copia o arquivo para `C:\Program Files\SEGGER\SystemView\Description` (pede UAC).
+    - O limite de string voltou ao padrão (128).
+  - `sysview_capture.py`: os eventos de API são os IDs 32..42.
+  - `run-phase2.ps1`: verifica `O=MiROS`, os 11 IDs no arquivo de descrição, todo evento de API observado descrito e nenhum módulo registrado. Resultados: apps 5 (16/16), 4 (15/15) e 1 (13/13).
+- `README.md` §9.2 e §9.3: capturas do SystemView da Fase 5 sem PIP (`docs/img/fase5-sem-pip-systemview.png`) e da herança transitiva (`docs/img/cadeia-pip-systemview.png`). Sem PIP, o `Sem_wait` de H retorna depois de 200,26 ms e há um `DEADLINE_MISS` por período (resposta ≈ 207,4 ms), sem herança. Na cadeia, o lock de H gera `PIP_inherit` em M e depois em L, X só roda 43,9 ms depois de ficar pronta e não há `DEADLINE_MISS`. Com isso, todas as capturas da Seção 9 estão no README.
+- `README.md` §9.1: capturas do SystemView do EDF e do RM (`docs/img/fase4-edf-systemview.png`, `docs/img/fase4-rm-systemview.png`). No EDF, nenhum `DEADLINE_MISS`. No RM, dois por hiperperíodo em τ2 (resposta de ≈ 85,2 ms) e um em τ3. A carga por tarefa é a mesma nas duas políticas.
+- `README.md` §9.2: primeira captura do SystemView (Fase 5 com PIP), em `docs/img/fase5-com-pip-systemview.png`, com a leitura dos valores. O bloqueio de H é de 50,22 ms e a resposta, de 57,30 ms, coerentes com as medições do firmware.
 
 ## 2026-11-25 — Repositório remoto
 - Criado o repositório privado https://github.com/GuiMarangoni/Projeto-Final-STR (remoto `origin`) e enviado o histórico completo.

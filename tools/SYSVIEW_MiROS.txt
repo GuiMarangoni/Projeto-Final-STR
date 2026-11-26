@@ -1,0 +1,23 @@
+#
+# SYSVIEW_MiROS.txt — descrição dos eventos de API do MiROS para o SEGGER SystemView
+#
+# O SystemView carrega este arquivo automaticamente quando a descrição do
+# sistema enviada pelo alvo contém "O=MiROS" (Core/Trace/miros_trace_sysview.cpp).
+# Instalação: copie-o para a pasta Description do SystemView, por exemplo
+#   C:\Program Files\SEGGER\SystemView\Description\
+# (tools/install-sysview-description.ps1 faz isso).
+#
+# IDs: 32 + trace::Api (Core/Inc/miros_trace.h), a mesma faixa usada pelas
+# integrações de RTOS da SEGGER (ex.: FreeRTOS). Mantenha em sincronia.
+#
+32    OS_yield
+33    OS_delay          ticks=%u
+34    Sem_wait          sem=%I
+35    Sem_signal        sem=%I
+36    Sem_tryWait       sem=%I
+37    Job               job=%u
+38    DEADLINE_MISS     late_us=%u
+39    Mutex_lock        mtx=%I
+40    Mutex_unlock      mtx=%I
+41    PIP_inherit       task=%t
+42    PIP_restore       task=%t

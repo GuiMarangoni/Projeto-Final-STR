@@ -26,6 +26,11 @@ from collections import Counter
 
 CMD_START, CMD_STOP, CMD_GET_NUMMODULES, CMD_GET_MODULE = 1, 2, 6, 128
 
+# Eventos de API do MiROS: ID 32 + trace::Api (miros_trace_sysview.cpp;
+# nomes em tools/SYSVIEW_MiROS.txt)
+API_ID_OFFSET = 32
+API_COUNT = 11
+
 EVT_NAMES = {
     0: "NOP", 1: "OVERFLOW", 2: "ISR_ENTER", 3: "ISR_EXIT", 4: "TASK_START_EXEC",
     5: "TASK_STOP_EXEC", 6: "TASK_START_READY", 7: "TASK_STOP_READY",
@@ -92,7 +97,6 @@ def decode(data):
         "cycles": 0, "api_events": Counter(), "decode_error": None,
         "isr_ids": Counter(), "resources": {},
     }
-    module_offset = None
     while r.i < len(data):
         start = r.i
         try:
@@ -136,9 +140,6 @@ def decode(data):
             st["sysdesc"].append(vals[0])
         elif evt == 22:
             st["modules"].append({"id": vals[0], "offset": vals[1], "desc": vals[2]})
-            module_offset = vals[1]
-            # eventos de módulo anteriores à descrição ficam contados como USER
-            st["user_before_moduledesc"] = st["events"]["USER"]
         elif evt == 24:
             pr = Reader(vals[0])
             st["init"] = {"sysfreq": pr.varint(), "cpufreq": pr.varint(),
@@ -147,8 +148,8 @@ def decode(data):
             pr = Reader(vals[0])
             rid = pr.varint()
             st["resources"][rid] = pr.string()
-        elif evt >= 32 and module_offset is not None and evt >= module_offset:
-            st["api_events"][evt - module_offset] += 1
+        elif API_ID_OFFSET <= evt < API_ID_OFFSET + API_COUNT:
+            st["api_events"][evt - API_ID_OFFSET] += 1
     return st
 
 
@@ -201,10 +202,10 @@ def capture(host, port, seconds, wait_connect, hello_mode="ip"):
 
     send_cmd(CMD_START)
     time.sleep(0.2)
-    # como o SystemView faz: nº de módulos e a descrição do módulo 0 (MiROS)
+    # o SystemView também pergunta pelos módulos; o MiROS não registra nenhum
     send_cmd(CMD_GET_NUMMODULES)
     time.sleep(0.1)
-    send_cmd(CMD_GET_MODULE, 0)
+    send_cmd(CMD_GET_MODULE, 0)          # comando estendido: testa o par cmd+parâmetro
     buf = bytearray()
     t0 = time.time()
     while time.time() - t0 < seconds:

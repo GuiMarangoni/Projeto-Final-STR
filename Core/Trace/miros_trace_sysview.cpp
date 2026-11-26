@@ -8,7 +8,8 @@
  *   thread Delayed/Blocked   -> OnTaskStopReady (causa 1 = delay, 2 = semáforo)
  *   PendSV (troca efetiva)   -> OnTaskStartExec / OnIdle
  *   SysTick_Handler          -> RecordEnterISR / RecordExitISR[ToScheduler]
- *   API (yield, delay, sem)  -> eventos do módulo "MiROS" (chamada + retorno)
+ *   API (chamada + retorno)  -> eventos 32 + trace::Api, nomeados pelo
+ *                               arquivo de descrição SYSVIEW_MiROS.txt
  *
  * Timestamp: ciclos de CPU (170 MHz) = uwTick * (LOAD + 1) + (LOAD - VAL).
  */
@@ -32,18 +33,19 @@ namespace {
 constexpr unsigned CAUSE_DELAY     = 1U;
 constexpr unsigned CAUSE_SEMAPHORE = 2U;
 
-/* Descrição do módulo de API: "<id> <nome> <parâmetros>" para cada evento.
- * Os IDs seguem trace::Api. */
-SEGGER_SYSVIEW_MODULE apiModule = {
-    "M=MiROS, 0 OS_yield, 1 OS_delay ticks=%u, 2 Sem_wait sem=%x, "
-    "3 Sem_signal sem=%x, 4 Sem_tryWait sem=%x, 5 Job job=%u, "
-    "6 DEADLINE_MISS late_us=%u, 7 Mutex_lock mtx=%x, 8 Mutex_unlock mtx=%x, "
-    "9 PIP_inherit task=%t, 10 PIP_restore task=%t",
-    API_COUNT,  /* NumEvents   */
-    0U,         /* EventOffset (atribuído pelo SystemView) */
-    nullptr,    /* pfSendModuleDesc */
-    nullptr     /* pNext */
-};
+/* Eventos de API: IDs absolutos 32 + trace::Api, a faixa que os RTOS
+ * integrados ao SystemView usam (o FreeRTOS usa apiID_OFFSET = 32). Os
+ * nomes vêm do arquivo de descrição tools/SYSVIEW_MiROS.txt, que o
+ * SystemView carrega pela descrição do sistema ("O=MiROS"), instalado na
+ * pasta Description do SystemView.
+ * Não se usam módulos (SEGGER_SYSVIEW_RegisterModule): o SystemView 4.10b
+ * pedia as descrições de módulo sem parar (~9 vezes/s) e nunca as aplicava. */
+constexpr U32 API_ID_OFFSET = 32U;
+static_assert(API_ID_OFFSET + API_COUNT <= 512U, "eventos de API invadem a faixa de módulos");
+
+constexpr U32 eventId(Api id) {
+    return API_ID_OFFSET + static_cast<U32>(id);
+}
 
 inline U32 taskId(Thread const *t) {
     return reinterpret_cast<U32>(t);
@@ -102,7 +104,6 @@ SEGGER_SYSVIEW_OS_API const osApi = { &getTimeUs, &sendTaskList };
 void init() {
     SEGGER_SYSVIEW_Init(bsp::SYSCLK_HZ, bsp::SYSCLK_HZ, &osApi, &sendSysDesc);
     SEGGER_SYSVIEW_SetRAMBase(SRAM1_BASE);
-    SEGGER_SYSVIEW_RegisterModule(&apiModule);
     sysview_uart::init();
 }
 
@@ -140,7 +141,7 @@ void isrExit() {
 }
 
 void apiCall(Api id, uint32_t param) {
-    U32 const evt = apiModule.EventOffset + static_cast<U32>(id);
+    U32 const evt = eventId(id);
     if (id == Api::Yield) {
         SEGGER_SYSVIEW_RecordVoid(evt);
     } else if ((id == Api::PipInherit) || (id == Api::PipRestore)) {
@@ -163,8 +164,7 @@ void nameResource(void const *obj, char const *name) {
 }
 
 void apiReturn(Api id, uint32_t result) {
-    SEGGER_SYSVIEW_RecordEndCallU32(apiModule.EventOffset + static_cast<U32>(id),
-                                    result);
+    SEGGER_SYSVIEW_RecordEndCallU32(eventId(id), result);
 }
 
 } // namespace rtos::trace

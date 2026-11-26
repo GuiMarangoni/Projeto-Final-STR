@@ -425,6 +425,13 @@ protocolo" do enunciado. `MIROS_PIP=1` usa o `rtos::Mutex`.
   - Rode `python tools/sysview_bridge.py` (ou a tarefa do VS Code "SystemView: ponte para o
     Renode") com o Renode já em execução.
   - No SystemView: *Target → Recorder Configuration → IP*, endereço `127.0.0.1`, porta `19112`.
+- **Nomes dos eventos de API:** os eventos usam os IDs 32 + `trace::Api` (32..42), a mesma faixa
+  das integrações de RTOS da SEGGER, como a do FreeRTOS. Os nomes (`OS_delay`, `Job`,
+  `Mutex_lock`, `PIP_inherit`...) vêm de [`tools/SYSVIEW_MiROS.txt`](tools/SYSVIEW_MiROS.txt), que o
+  SystemView carrega sozinho porque o alvo se identifica como `O=MiROS`. Para instalá-lo, uma vez:
+  `powershell -ExecutionPolicy Bypass -File tools/install-sysview-description.ps1`, que pede UAC.
+  Os módulos do SystemView (`SEGGER_SYSVIEW_RegisterModule`) foram testados e descartados: o
+  SystemView 4.10b pedia as descrições sem parar e nunca as aplicava.
   - Na placa: *Recorder* **UART**, a porta COM do ST-LINK, a 921 600 baud.
 
 **Validação sem o aplicativo:** [`tools/sysview_capture.py`](tools/sysview_capture.py) implementa
@@ -442,7 +449,8 @@ Fluxo médio na demo da Fase 1: **17,8 KB/s**, cerca de 20% da banda a 921 600 b
 ## 9. Análise das linhas do tempo
 
 > Os tempos abaixo foram **medidos no firmware** (contabilização de CPU em ciclos) e
-> **confirmados pelo trace** capturado no Renode. _Capturas de tela do SystemView: a adicionar._
+> **confirmados pelo trace** capturado no Renode. Capturas do SystemView: EDF × RM (9.1),
+> Fase 5 sem e com PIP (9.2) e herança transitiva (9.3).
 
 ### 9.1 EDF × RM (Fase 4, `app_phase4.cpp`)
 
@@ -463,6 +471,27 @@ Conjunto com U = 0,5 + 0,4375 + 0,025 = **0,9625**:
   resposta de τ2 dá R = 35 + ⌈R/50⌉·25: começando em R = 35, obtém-se 60 e depois **85 ms**, que é
   maior que T₂ = 80 ms. O valor medido (**85,1 ms**) confirma a análise.
 - **τ1 sob RM:** responde em exatamente C = 25,0 ms, porque nunca sofre preempção.
+
+**Captura no SystemView** (Renode, cerca de 11 s de execução, janela da Timeline de ~400 ms, que é
+o hiperperíodo):
+
+![Fase 4 com EDF no SystemView](docs/img/fase4-edf-systemview.png)
+
+*EDF:* a Events List não tem nenhum `DEADLINE_MISS` em toda a gravação. τ1 e τ2 se alternam pelo
+deadline absoluto mais próximo. Por isso há trechos em que τ2 roda os 35 ms inteiros sem ser
+interrompida (*Max Run Time* de τ2 = 35,03 ms), o que o RM nunca permite. A carga de CPU
+(Context) é τ1 50,10 %, τ2 43,63 % e τ3 2,57 %, que coincide com C/T (50 %, 43,75 % e 2,5 %). A
+thread de fundo fica com a sobra, 3,34 %.
+
+![Fase 4 com RM no SystemView](docs/img/fase4-rm-systemview.png)
+
+*RM:* τ1 (menor período) preempta τ2 sempre que é liberada, e τ2 nunca roda mais que ~25 ms seguidos
+(*Max Run Time* = 24,91 ms). A cada hiperperíodo de 400 ms aparecem dois `DEADLINE_MISS` de τ2,
+com `late_us` entre 5 240 e 5 314. A resposta, portanto, é de ≈ 85,2–85,3 ms, contra D = 80 ms,
+como previsto pela análise. Aparece também um `DEADLINE_MISS` de τ3, com `late_us` ≈ 35 750
+(resposta ≈ 235,7 ms > 200 ms). A carga por tarefa é praticamente a mesma do EDF (49,92 %,
+43,71 % e 2,46 %). A política não muda **quanto** cada tarefa executa, apenas **quando** executa,
+e é isso que decide se os deadlines são cumpridos.
 
 ### 9.2 Inversão de prioridade sem e com PIP (Fase 5)
 
@@ -493,6 +522,34 @@ COM PIP (rtos::Mutex)
 | L herdou a urgência de H na seção crítica | 0 | 10/10 |
 | Eventos de trace | 12 × `DEADLINE_MISS`, nenhuma herança | 12 × `PIP_inherit` + 12 × `PIP_restore`, nenhuma perda |
 
+**Trace no SEGGER SystemView, sem PIP** (semáforo binário; Renode + `tools/sysview_bridge.py`):
+
+![Fase 5 sem PIP no SystemView](docs/img/fase5-sem-pip-systemview.png)
+
+O que a captura mostra (valores do CSV exportado, ~11 s gravados):
+- **Timeline:** L_low (azul) pega o recurso. H_high chega, roda 2,06 ms e bloqueia em `Sem_wait`
+  (`Task Block`, Reason=2). Logo depois M_mid (verde) é liberada e ocupa a CPU por **150 ms**
+  seguidos. Só então L volta, termina a seção crítica e faz `Sem_signal`.
+- **Events List:** o `Sem_wait` de H retorna depois de **200,26 ms**. Em **todos** os períodos sai um
+  `DEADLINE_MISS` de H com `late_us = 107 383` (resposta ≈ 207,4 ms para D = 100 ms). São 11 perdas
+  em 11 períodos, e não há nenhum `PIP_inherit`/`PIP_restore`.
+- **Context:** M_mid tem *Max Run Time* de 149,97 ms e 14,20 % de CPU. H_high fica com só 0,71 %,
+  porque passa quase todo o período esperando.
+
+**Trace no SEGGER SystemView, com PIP** (Renode + `tools/sysview_bridge.py`):
+
+![Fase 5 com PIP no SystemView](docs/img/fase5-com-pip-systemview.png)
+
+O que a captura mostra:
+- **Timeline:** L_low (azul) executa a seção crítica, H_high aparece por instantes e M_mid
+  (verde) só roda depois que L libera o recurso. A anotação **47,3 ms** na linha de M é o tempo
+  em que M ficou pronta sem rodar, porque L, com a urgência herdada de H, era mais urgente.
+- **Events List:** o `Mutex_lock` de H retorna depois de **50,22 ms**, que é o bloqueio
+  limitado pela seção crítica restante de L. O job de H termina em **57,30 ms**, abaixo do
+  deadline de 100 ms. Logo depois, M inicia o job seguinte (`job=149`).
+- **Context:** tempo máximo de execução de cada tarefa: H com 5,09 ms, L com 50,10 ms e M com
+  149,97 ms, coerentes com os 2 + 5 ms de H, os 60 ms de seção crítica de L e os 150 ms de M.
+
 **Análise:**
 - **Sem protocolo**, o bloqueio de H é **ilimitado**: ele inclui a execução inteira de M, que não
   usa o recurso. Qualquer tarefa de urgência intermediária prolongaria a inversão.
@@ -511,6 +568,28 @@ Na cadeia **H → (mutex B, com M) → (mutex A, com L)**, com um interferente X
 
 Com a propagação transitiva desligada, L herda só o deadline de M, X preempta L e H perde todos os
 deadlines (153,4 ms).
+
+**Trace no SEGGER SystemView** (Renode + `tools/sysview_bridge.py`):
+
+![Herança transitiva no SystemView](docs/img/cadeia-pip-systemview.png)
+
+Sequência de um período, tirada do CSV exportado (tempos relativos à liberação de L):
+- **0 ms:** L faz `Mutex_lock(mutexA)`.
+- **10 ms:** M faz `Mutex_lock(mutexB)` e depois `Mutex_lock(mutexA)`, que bloqueia. Sai
+  `PIP_inherit task=L_low`: é a herança direta, L recebe o deadline de M.
+- **20 ms:** H roda 1,06 ms e faz `Mutex_lock(mutexB)`, que bloqueia. Saem `PIP_inherit task=M_mid`
+  e, em seguida, `PIP_inherit task=L_low`: é a propagação **transitiva** pela cadeia
+  H → M → L.
+- **30 ms:** X_interf fica pronta, mas L continua rodando (`ISR Exit — Returns to L_low`). X só
+  executa **43,9 ms** depois (`runs after 43.886 ms`), quando H já terminou.
+- **≈ 62 ms:** L faz `Mutex_unlock(mutexA)` e `PIP_restore task=L_low`. M recebe A (bloqueada
+  por 51,5 ms), solta A e B e faz `PIP_restore task=M_mid`. H recebe B (bloqueada por 47,7 ms).
+- O job de H termina **53,8 ms** depois de começar, dentro do deadline. Não há nenhum
+  `DEADLINE_MISS` na gravação (~12 s).
+
+Cada período tem 3 `PIP_inherit` (L herda duas vezes, primeiro de M e depois de H) e
+2 `PIP_restore` (um por dono que volta à base). O *Context* confirma a ordem da timeline:
+X_interf tem *Max Run Time* de 99,99 ms e 10,35 % de CPU, e só roda depois que a cadeia termina.
 
 ---
 
