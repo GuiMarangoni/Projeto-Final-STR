@@ -27,6 +27,7 @@
     - O limite de string voltou ao padrão (128).
   - `sysview_capture.py`: os eventos de API são os IDs 32..42.
   - `run-phase2.ps1`: verifica `O=MiROS`, os 11 IDs no arquivo de descrição, todo evento de API observado descrito e nenhum módulo registrado. Resultados: apps 5 (16/16), 4 (15/15) e 1 (13/13).
+- `README.md` §10 (Limitações): o item "Placa física não testada" virou "Somente no Renode" (por definição do professor) e o item "Aplicativo SystemView não conferido" foi removido, porque o aplicativo foi conferido e as capturas estão na Seção 9.
 - `README.md` §4.2 e §4.4: os dois diagramas Mermaid davam erro de sintaxe no GitHub ("Unable to render rich display"). Causas: `::` no texto das transições (`Thread::start()`, `Semaphore::wait()`, `Mutex::lock()`) e `;` no texto das mensagens do diagrama de sequência, que o Mermaid trata como fim de comando. Trocados por `.` e por vírgula/"então".
 - `README.md`: removida a seção "Resumo dos testes automatizados" (as demais foram renumeradas: Limitações = 10, Uso de IA generativa = 11, Licenças = 12) e o item "Responsabilidade da equipe" inteiro da seção de IA (marcador a completar e frase sobre as diretrizes).
 - `README.md`: nome do autor (Guilherme Marangoni Radigonda). O aviso de validação agora registra que o projeto roda e é avaliado somente no Renode, por definição do professor, sem a placa física. `PROJECT_STATUS.md` e `CLAUDE.md` deixam de listar o teste na placa como pendência.

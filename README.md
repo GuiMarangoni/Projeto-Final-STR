@@ -593,11 +593,10 @@ X_interf tem *Max Run Time* de 99,99 ms e 10,35 % de CPU, e só roda depois que 
 
 ## 10. Limitações conhecidas
 
-- **Placa física não testada.** Tudo foi validado no Renode. Na placa ainda falta conferir o clock
-  de 170 MHz (o retorno de `HAL_RCC_*Config` é ignorado), a taxa real da porta COM virtual do
-  ST-LINK e a sincronia do trace com a execução física.
-- **Aplicativo SystemView não conferido.** O protocolo foi validado com o cliente próprio; faltam
-  as capturas de tela do SystemView.
+- **Somente no Renode.** Por definição do professor, o projeto foi executado e avaliado apenas no
+  emulador, sem a placa física. Ficam sem conferência em hardware o clock de 170 MHz (o retorno de
+  `HAL_RCC_*Config` é ignorado), a taxa real da porta COM virtual do ST-LINK e a sincronia do trace
+  com a execução física.
 - **Resolução do tick: 10 ms.** Períodos e deadlines são múltiplos de 10 ms. A medição de tempo
   tem resolução de ciclos.
 - **Inserção na fila de temporizadores: O(n).** Ela é feita fora do tick, exceto no rearme de
