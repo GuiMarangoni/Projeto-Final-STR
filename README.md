@@ -18,10 +18,9 @@ feitos no emulador **Renode 1.17**.
 7. [Herança de prioridade nativa — PIP (Fase 5)](#7-herança-de-prioridade-nativa--pip-fase-5)
 8. [Instrumentação e trace com SEGGER SystemView (Fase 2)](#8-instrumentação-e-trace-com-segger-systemview-fase-2)
 9. [Análise das linhas do tempo](#9-análise-das-linhas-do-tempo)
-10. [Resumo dos testes automatizados](#10-resumo-dos-testes-automatizados)
-11. [Limitações conhecidas](#11-limitações-conhecidas)
-12. [Uso de IA generativa](#12-uso-de-ia-generativa)
-13. [Licenças](#13-licenças)
+10. [Limitações conhecidas](#10-limitações-conhecidas)
+11. [Uso de IA generativa](#11-uso-de-ia-generativa)
+12. [Licenças](#12-licenças)
 
 ---
 
@@ -592,25 +591,7 @@ X_interf tem *Max Run Time* de 99,99 ms e 10,35 % de CPU, e só roda depois que 
 
 ---
 
-## 10. Resumo dos testes automatizados
-
-Todos os testes rodam no Renode a partir do código-fonte: compilam a variante, executam N segundos
-simulados e leem as variáveis de resultado pelos endereços do ELF.
-
-| Script | Verificações | Sensibilidade comprovada (teste negativo ou defeito detectado) |
-|---|---|---|
-| `run-phase1.ps1` | 14 / 13 | Sem salvar s16–s31 no PendSV → 588 erros de FPU |
-| `run-phase2.ps1` | 11–14 por app | Detectou a perda do comando `GET_MODULE` (2 bytes) e os eventos `PIP_restore` falsos (ambos corrigidos) |
-| `run-phase3.ps1` | 16 / 16 | `put()` sem bloquear quando cheio → perda e desordem |
-| `run-phase4.ps1` | 19 (EDF) + 8 (RM) | O RM funciona como controle: perde deadlines em τ2 |
-| `run-phase5.ps1` | 11 (sem PIP) + 12 (com PIP) | Sem PIP → inversão ilimitada detectada |
-| `run-pip-chain.ps1` | 13 | Sem propagação transitiva → H perde 10/10 deadlines |
-
-Todos os builds terminam com **0 warnings** (`-Wall`, GCC 16.1).
-
----
-
-## 11. Limitações conhecidas
+## 10. Limitações conhecidas
 
 - **Placa física não testada.** Tudo foi validado no Renode. Na placa ainda falta conferir o clock
   de 170 MHz (o retorno de `HAL_RCC_*Config` é ignorado), a taxa real da porta COM virtual do
@@ -629,7 +610,7 @@ Todos os builds terminam com **0 warnings** (`-Wall`, GCC 16.1).
 
 ---
 
-## 12. Uso de IA generativa
+## 11. Uso de IA generativa
 
 Conforme exigido pelas diretrizes da disciplina:
 
@@ -650,13 +631,10 @@ Conforme exigido pelas diretrizes da disciplina:
 - **Verificação:** todo resultado numérico citado aqui vem de execuções reais dos testes no Renode.
   Nada foi estimado sem execução. Os defeitos encontrados durante o desenvolvimento estão
   registrados no `CHANGELOG.md` e no `PROJECT_STATUS.md`.
-- **Responsabilidade da equipe:** _(a equipe deve completar: revisão realizada, partes estudadas,
-  decisões tomadas pelos integrantes)_. As diretrizes determinam que os autores sejam capazes de
-  explicar qualquer ponto do código; pontos não dominados são considerados não feitos.
 
 ---
 
-## 13. Licenças
+## 12. Licenças
 
 | Componente | Licença |
 |---|---|

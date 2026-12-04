@@ -13,7 +13,7 @@ _Última atualização: 25/11/2026 (Fase 5 commitada; teste de herança transiti
   - O RM perde deadlines em τ2 com resposta máxima de 85,1 ms, exatamente o valor da análise teórica.
 - **Fase 3** commitada (`f90ff1f`): `rtos::BoundedFifo<T, N>` (buffer circular com 3 semáforos) e a demo com 2 produtores e 2 consumidores, que alterna entre buffer cheio e buffer vazio. Passa no teste automatizado nos modos preemptivo e cooperativo, sem perda, desordem ou corrupção de itens, e com o bloqueio passivo observado nos dois casos.
 - **Fase 2** commitada (`5d61cf8`): o kernel está instrumentado com SEGGER SystemView, e o trace é transmitido ao vivo pela LPUART1. No Renode a UART fica exposta em TCP (porta 19111), e o teste automatizado com um host próprio que fala o protocolo do SystemView passa: nenhuma perda, todas as tarefas, ISR do SysTick, trocas de contexto e eventos de API.
-- **Pendências:** complementar a seção 12 do README (uso de IA) e preparar os slides. A visualização no aplicativo SEGGER SystemView já foi conferida e capturada. **Não haverá teste na placa física**: o professor definiu que o projeto roda somente no Renode (26/11/2026).
+- **Pendências:** nenhuma de conteúdo; os slides estão prontos e a seção 11 do README (uso de IA) está fechada. A visualização no aplicativo SEGGER SystemView já foi conferida e capturada. **Não haverá teste na placa física**: o professor definiu que o projeto roda somente no Renode (26/11/2026).
 
 ## Requisitos do enunciado × estado atual
 Projeto: kernel determinístico em **C++20** para o STM32G474RE, evoluindo o MiROS em fases. Aplicação-alvo: controle de levitação pneumática. Fases 1 a 4 obrigatórias.
@@ -159,5 +159,5 @@ GNU Arm toolchain (MSYS2 ucrt64, GCC 16.1), CMake + Ninja, gdb-multiarch, Renode
 ## Próximas tarefas recomendadas
 1. Commit do README (com autorização).
 2. ~~Capturas do SystemView para o README~~: **feito** (`docs/img/`, 5 imagens, Seção 9). Reutilizá-las nos slides.
-3. Completar no README a seção 12 (revisão e estudo do código). O nome do autor já está no README.
+3. ~~Completar a seção de IA do README~~: **feito** (o autor e a declaração de uso de IA já estão no README).
 4. Slides da apresentação; conseguir a placa NUCLEO-G474RE para a validação física e a demonstração.
