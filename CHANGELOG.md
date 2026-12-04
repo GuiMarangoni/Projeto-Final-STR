@@ -27,6 +27,7 @@
     - O limite de string voltou ao padrão (128).
   - `sysview_capture.py`: os eventos de API são os IDs 32..42.
   - `run-phase2.ps1`: verifica `O=MiROS`, os 11 IDs no arquivo de descrição, todo evento de API observado descrito e nenhum módulo registrado. Resultados: apps 5 (16/16), 4 (15/15) e 1 (13/13).
+- `README.md` §9.2: o desenho da linha do tempo da inversão de prioridade passa a dizer que usa instantes e deadlines **absolutos** (H = fase 10 + D 100 = 110 ms; M = 20 + 300 = 320 ms; L = 1000 ms), para não parecer divergir dos D = 100 e 300 ms da tabela da Seção 7.3. Os valores do desenho já estavam corretos.
 - `README.md` §10 (Limitações): o item "Placa física não testada" virou "Somente no Renode" (por definição do professor) e o item "Aplicativo SystemView não conferido" foi removido, porque o aplicativo foi conferido e as capturas estão na Seção 9.
 - `README.md` §4.2 e §4.4: os dois diagramas Mermaid davam erro de sintaxe no GitHub ("Unable to render rich display"). Causas: `::` no texto das transições (`Thread::start()`, `Semaphore::wait()`, `Mutex::lock()`) e `;` no texto das mensagens do diagrama de sequência, que o Mermaid trata como fim de comando. Trocados por `.` e por vírgula/"então".
 - `README.md`: removida a seção "Resumo dos testes automatizados" (as demais foram renumeradas: Limitações = 10, Uso de IA generativa = 11, Licenças = 12) e o item "Responsabilidade da equipe" inteiro da seção de IA (marcador a completar e frase sobre as diretrizes).

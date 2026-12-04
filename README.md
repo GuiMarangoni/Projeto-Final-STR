@@ -493,22 +493,26 @@ e é isso que decide se os deadlines são cumpridos.
 
 ### 9.2 Inversão de prioridade sem e com PIP (Fase 5)
 
-Linha do tempo de um período (ms), reconstruída das medições e da sequência de eventos do trace:
+Linha do tempo de um período (ms), reconstruída das medições e da sequência de eventos do trace.
+Os instantes e os deadlines do desenho são **absolutos**, contados a partir da liberação de L
+(t = 0): deadline absoluto = fase + D, ou seja, H = 10 + 100 = **110**, M = 20 + 300 = **320** e
+L = 0 + 1000 = **1000**. Os deadlines relativos (D = 100 ms para H e 300 ms para M) são os da
+tabela da Seção 7.3.
 
 ```
 SEM protocolo (semáforo binário) — inversão ILIMITADA
  t(ms)  0    10 12   20                                       170        212 217
  L      ████ (A)··   ██                                         ██████████ │
  H           ░░▲bloqueia no recurso ─────────────────────────────────────▶██ H termina ~217 ms
- M                  ████████████████████████████████████████████ (150 ms)       > deadline 110 ms ✗
-                    ▲ M (D=320) é mais urgente que L (D=1000) → preempta L
+ M                  ████████████████████████████████████████████ (150 ms)       > deadline abs. 110 ms ✗
+                    ▲ M (deadline abs. 320) é mais urgente que L (1000) → preempta L
  Bloqueio de H ≈ 200 ms  (resto da SC de L + TODO o M)
 
 COM PIP (rtos::Mutex)
  t(ms)  0    10 12             62  67                                     217
- L      ████ ··   ██████████████  │ (L herda D=110 de H: M não consegue preemptar)
- H           ░░▲bloqueia          ██ H termina ~67 ms  ≤ deadline 110 ms ✓
- M                                   ████████████████████████████████ (150 ms) ≤ 320 ms ✓
+ L      ████ ··   ██████████████  │ (L herda o deadline abs. 110 de H: M não consegue preemptar)
+ H           ░░▲bloqueia          ██ H termina ~67 ms  ≤ deadline abs. 110 ms ✓
+ M                                   ████████████████████████████████ (150 ms) ≤ abs. 320 ms ✓
  Bloqueio de H ≈ 50 ms  (só o restante da seção crítica de L: limitado)
 ```
 
