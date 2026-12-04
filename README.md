@@ -152,11 +152,11 @@ str-renode.resc, *.repl  plataforma e script do Renode (LPUART1 → TCP 19111)
 ```mermaid
 stateDiagram-v2
     [*] --> Dormant
-    Dormant --> Ready: Thread::start()
+    Dormant --> Ready: Thread.start()
     Ready --> Running: escalonador escolhe (PendSV)
     Running --> Ready: preempção / OS_yield()
     Running --> Delayed: OS_delay() / OS_sleepUntil() / fim do job periódico
-    Running --> Blocked: Semaphore::wait() / Mutex::lock() sem recurso
+    Running --> Blocked: Semaphore.wait() / Mutex.lock() sem recurso
     Delayed --> Ready: temporizador vence (OS_tickIsr)
     Blocked --> Ready: signal() / unlock() (entrega direta)
 ```
@@ -208,12 +208,12 @@ sequenceDiagram
     K->>K: escolhe OS_next (EDF/RM/RR)
     K->>P: SCB->ICSR = PENDSVSET
     P->>P: cpsid i
-    P->>P: r0 = PSP; se EXC_RETURN[4]==0: vstmdb s16-s31
-    P->>P: stmdb r4-r11, EXC_RETURN; OS_curr->sp_ = r0
+    P->>P: r0 = PSP, se EXC_RETURN[4]==0 então vstmdb s16-s31
+    P->>P: stmdb r4-r11 e EXC_RETURN, OS_curr->sp_ = r0
     P->>P: miros_onContextSwitch() (tempo de CPU + trace)
-    P->>P: OS_curr = OS_next; ldmia r4-r11, EXC_RETURN
-    P->>P: se EXC_RETURN[4]==0: vldmia s16-s31; PSP = r0
-    P->>B: cpsie i; bx lr (hardware restaura R0-R3, R12, LR, PC, xPSR [+S0-S15])
+    P->>P: OS_curr = OS_next, ldmia r4-r11 e EXC_RETURN
+    P->>P: se EXC_RETURN[4]==0 então vldmia s16-s31, PSP = r0
+    P->>B: cpsie i, bx lr (hardware restaura R0-R3, R12, LR, PC, xPSR [+S0-S15])
 ```
 
 **FPU:** a placa tem FPU (ABI *hard-float*). Cada thread guarda o próprio EXC_RETURN, cujo bit 4
